@@ -9,6 +9,7 @@ import passport from './auth/passport';  // passport configuration
 import { json } from 'body-parser';
 import authRoute from './routes/authRoute';  // our authRoute
 import userRoute from './routes/userRoute';  // our userRoute
+import driveRoute from './routes/driveRoute';
 import classroomRoute from './routes/classroomRoute';
 // import aiWorkerRoute from './routes/aiWorkerRoute';
 import connectDB from './database/db';
@@ -50,6 +51,9 @@ app.use('/api/auth', authRoute);
 
 // userRoute
 app.use('/api/user', userRoute);
+
+// driveRoute (test-only)
+app.use('/api/drive', driveRoute);
 
 // classroomRoute
 app.use('/api/classroom', classroomRoute);

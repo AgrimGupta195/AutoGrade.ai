@@ -1,5 +1,7 @@
 import { google } from 'googleapis';
 import type { User } from '../database/models/userModel';
+import { extractTextFromFilesOrUrl } from '../utils/extractText';
+import { uploadBufferToGCS } from '../utils/gcs';
 
 export class GoogleAuthError extends Error {
   constructor(
@@ -47,4 +49,89 @@ export function getGoogleOAuth2Client(user: User) {
 export function getClassroomClient(user: User) {
   const oauth2Client = getGoogleOAuth2Client(user);
   return google.classroom({ version: 'v1', auth: oauth2Client });
+}
+
+/**
+ * Download a file from Google Drive using user's OAuth credentials
+ * @param user User object with google tokens
+ * @param fileId Google Drive file ID
+ * @returns File buffer
+ * @throws GoogleAuthError if download fails
+ */
+export async function downloadFromGoogleDrive(user: User, fileId: string): Promise<Buffer> {
+  const oauth2Client = getGoogleOAuth2Client(user);
+  const drive = google.drive({ version: 'v3', auth: oauth2Client });
+
+  try {
+    const response = await drive.files.get(
+      { fileId, alt: 'media' },
+      { responseType: 'arraybuffer' }
+    );
+    return Buffer.from(response.data as ArrayBuffer);
+  } catch (error) {
+    throw new GoogleAuthError(
+      500,
+      `Failed to download file from Google Drive: ${(error as Error).message}`
+    );
+  }
+}
+
+/**
+ * Download file from Google Drive and upload to GCS
+ * @param user User object with google tokens
+ * @param fileId Google Drive file ID
+ * @param fileName Optional custom filename for GCS (defaults to fileId)
+ * @returns Signed URL for the uploaded file
+ * @throws GoogleAuthError if download fails
+ */
+export async function downloadFromGoogleDriveAndUploadToGCS(
+  user: User,
+  fileId: string,
+  fileName?: string
+): Promise<string> {
+  const buffer = await downloadFromGoogleDrive(user, fileId);
+  return uploadBufferToGCS(buffer, fileName || `drive_${fileId}`);
+}
+
+/**
+ * Download a file from Google Drive, upload it to GCS, and extract text via OCR.
+ * This is intended for testing and end-to-end file processing.
+ * @param user User object with google tokens
+ * @param fileId Google Drive file ID
+ * @returns Uploaded GCS URL plus extracted text and file metadata
+ * @throws GoogleAuthError if download fails
+ */
+export async function downloadFromGoogleDriveUploadToGCSAndExtractText(
+  user: User,
+  fileId: string
+): Promise<{ uploadedUrl: string; text: string; fileName: string; mimeType?: string }> {
+  const oauth2Client = getGoogleOAuth2Client(user);
+  const drive = google.drive({ version: 'v3', auth: oauth2Client });
+
+  const metadataResponse = await drive.files.get({
+    fileId,
+    fields: 'name,mimeType',
+  });
+
+  const fileName = metadataResponse.data.name || `drive_${fileId}`;
+  const mimeType = metadataResponse.data.mimeType || undefined;
+
+  const bufferResponse = await drive.files.get(
+    { fileId, alt: 'media' },
+    { responseType: 'arraybuffer' }
+  );
+
+  const buffer = Buffer.from(bufferResponse.data as ArrayBuffer);
+  const uploadedUrl = await uploadBufferToGCS(buffer, fileName);
+  const text = await extractTextFromFilesOrUrl({
+    fileUrl: uploadedUrl,
+    cleanupLocalFiles: false,
+  });
+
+  return {
+    uploadedUrl,
+    text,
+    fileName,
+    mimeType,
+  };
 }

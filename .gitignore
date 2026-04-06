@@ -1,3 +1,5 @@
 backend/.env
 backend/dist
 backend/node_modules
+backend/auto-gcs.json
+backend/ocr.json
