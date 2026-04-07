@@ -9,7 +9,7 @@ export const isGoogleOAuthConfigured = Boolean(
 const options = {
   clientID: process.env.GOOGLE_CLIENT_ID || '',
   clientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
-  callbackURL: process.env.GOOGLE_CALLBACK_URL || `${process.env.BE_BASE_URL || 'http://localhost:3000'}/api/auth/google/callback`,
+  callbackURL: process.env.GOOGLE_CALLBACK_URL || `https://autograde-ai-9zve.onrender.com/api/auth/google/callback`,
   accessType: 'offline',
   prompt: 'consent',
 };
