@@ -4,7 +4,19 @@ import path from "path";
 import fs from "fs";
 import os from "os";
 
-const allowedTypes = [".pdf", ".doc", ".docx", ".ppt", ".pptx", ".txt"];
+const allowedTypes = [
+  ".pdf",
+  ".doc",
+  ".docx",
+  ".ppt",
+  ".pptx",
+  ".txt",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+];
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
@@ -35,7 +47,7 @@ const fileFilter = (
   if (allowedTypes.includes(ext)) {
     cb(null, true);
   } else {
-    cb(new Error("Only PDF, DOC, PPT, TXT allowed"));
+    cb(new Error("Only PDF, DOC, PPT, TXT, PNG, JPG, JPEG, WEBP, GIF allowed"));
   }
 };
 

@@ -67,6 +67,13 @@
       font-size: 16px;
     }
 
+    .card p.note {
+      margin: -4px 0 12px;
+      font-size: 12px;
+      color: var(--sub);
+      line-height: 1.45;
+    }
+
     .row { margin-bottom: 10px; }
 
     label {
@@ -213,6 +220,16 @@
         </div>
         <button id="submitBtn">Run Grading Flow</button>
       </div>
+
+      <div class="card">
+        <h2>PDF Text Extraction</h2>
+        <p class="note">Upload a local PDF or text file to test extraction through <code>/api/drive/extract/local</code>.</p>
+        <div class="row">
+          <label for="extractFile">File</label>
+          <input id="extractFile" type="file" accept=".pdf,.txt,.doc,.docx,.ppt,.pptx" />
+        </div>
+        <button id="extractBtn">Extract Text</button>
+      </div>
     </div>
 
     <div class="card" style="margin-top:14px;">
@@ -349,6 +366,22 @@
         );
       }
 
+      async function runPdfExtraction() {
+        const fileInput = qs("extractFile");
+
+        if (!fileInput.files || !fileInput.files[0]) {
+          throw new Error("Please choose a local file first.");
+        }
+
+        const formData = new FormData();
+        formData.append("file", fileInput.files[0]);
+
+        return apiFetch("/api/drive/extract/local", {
+          method: "POST",
+          body: formData,
+        });
+      }
+
       qs("loginBtn").addEventListener("click", async function () {
         try {
           setStatus("Logging in...", "");
@@ -394,6 +427,17 @@
           setStatus("Submissions flow completed.", "ok");
         } catch (err) {
           setStatus(err.message || "Failed to process submissions", "err");
+        }
+      });
+
+      qs("extractBtn").addEventListener("click", async function () {
+        try {
+          setStatus("Extracting text from uploaded file...", "");
+          const data = await runPdfExtraction();
+          setOutput(data);
+          setStatus("Text extraction completed.", "ok");
+        } catch (err) {
+          setStatus(err.message || "Failed to extract text", "err");
         }
       });
 
