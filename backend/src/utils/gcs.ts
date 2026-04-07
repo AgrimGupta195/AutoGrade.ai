@@ -15,17 +15,24 @@ const storage = new Storage({
   keyFilename,
 });
 
-if (!bucketName) {
-  throw new Error("GCS_BUCKET_NAME is not configured.");
+const signedUrlExpirySeconds = Number(process.env.GCS_SIGNED_URL_EXPIRY_SECONDS || 3600);
+
+function getConfiguredBucketName(): string {
+  if (!bucketName) {
+    throw new Error("GCS_BUCKET_NAME is not configured.");
+  }
+  return bucketName;
 }
 
-const bucket = storage.bucket(bucketName);
-const signedUrlExpirySeconds = Number(process.env.GCS_SIGNED_URL_EXPIRY_SECONDS || 3600);
+function getBucket() {
+  return storage.bucket(getConfiguredBucketName());
+}
 
 export async function uploadToGCS(
   filePath: string,
   fileName: string
 ): Promise<string> {
+  const bucket = getBucket();
   const [file] = await bucket.upload(filePath, {
     destination: fileName,
     resumable: false,
@@ -70,6 +77,7 @@ export async function uploadBufferToGCS(
 }
 
 export async function downloadFromGCS(filename: string): Promise<Buffer> {
+  const bucket = getBucket();
   const file = bucket.file(filename);
   const [buffer] = await file.download();
   return buffer;

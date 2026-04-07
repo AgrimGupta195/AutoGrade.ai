@@ -85,17 +85,32 @@ app.get('/', (req: Request, res: Response) => {
 // start the server
 const PORT = process.env.PORT || 3000;
 
-async function startServer() {
+let dbConnected = false;
+let workerStarted = false;
+
+async function initializeBackgroundServices() {
   try {
     await connectDB();
-    startGradingWorker();
-    app.listen(PORT, () => {
-      console.log(`server is running on http://localhost:${PORT}`);
-    });
+    dbConnected = true;
   } catch (error) {
-    console.error('Server startup failed:', error);
-    process.exit(1);
+    console.error('MongoDB initialization failed:', error);
   }
+
+  try {
+    startGradingWorker();
+    workerStarted = true;
+  } catch (error) {
+    console.error('Grading worker initialization failed:', error);
+  }
+}
+
+async function startServer() {
+  app.listen(PORT, () => {
+    console.log(`server is running on http://localhost:${PORT}`);
+  });
+
+  // Initialize external services after server starts so Cloud Run can pass startup checks.
+  await initializeBackgroundServices();
 }
 
 startServer();

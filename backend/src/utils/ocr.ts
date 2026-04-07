@@ -23,14 +23,19 @@ const storage = new Storage({
   keyFilename: gcsKeyFilename,
 });
 
-if (!bucketName) {
-  throw new Error("GCS_BUCKET_NAME is not configured.");
+function getConfiguredBucketName(): string {
+  if (!bucketName) {
+    throw new Error("GCS_BUCKET_NAME is not configured.");
+  }
+  return bucketName;
 }
 
-const bucket = storage.bucket(bucketName);
+function getBucket() {
+  return storage.bucket(getConfiguredBucketName());
+}
 
 function toGcsUri(objectName: string): string {
-  return `gs://${bucketName}/${objectName}`;
+  return `gs://${getConfiguredBucketName()}/${objectName}`;
 }
 
 function parseGcsUri(gcsUri: string): { bucket: string; objectName: string } {
@@ -51,6 +56,7 @@ async function deleteGcsObject(gcsUri: string): Promise<void> {
 }
 
 async function uploadPdfBufferToGcs(buffer: Buffer, fileName: string): Promise<string> {
+  const bucket = getBucket();
   const tempFilePath = path.join(os.tmpdir(), `ocr-upload-${Date.now()}-${randomUUID()}-${path.basename(fileName || "document.pdf")}`);
   await fs.promises.writeFile(tempFilePath, buffer);
 
@@ -74,6 +80,7 @@ async function uploadPdfBufferToGcs(buffer: Buffer, fileName: string): Promise<s
 }
 
 async function readVisionOutputFromGcsPrefix(prefix: string): Promise<string> {
+  const bucket = getBucket();
   const [files] = await bucket.getFiles({ prefix });
   const textParts: string[] = [];
 
