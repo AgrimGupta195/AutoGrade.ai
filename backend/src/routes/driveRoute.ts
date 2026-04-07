@@ -5,6 +5,8 @@ import path from 'path';
 import requireJwt from '../middlewares/requireJwt';
 import type { User } from '../database/models/userModel';
 import { uploadBufferToGCS } from '../utils/gcs';
+import { upload } from '../utils/multer';
+import { extractTextFromFilesOrUrl } from '../utils/extractText';
 import {
   GoogleAuthError,
   downloadFromGoogleDrive,
@@ -96,6 +98,32 @@ router.get('/gcs/test', requireJwt, async (_req: Request, res: Response) => {
     return res.status(500).json({
       message: 'Failed to upload test file to GCS.',
       error,
+    });
+  }
+});
+
+// Temporary test-only endpoint for local file -> OCR text extraction.
+router.post('/extract/local', requireJwt, upload, async (req: Request, res: Response) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ message: 'file is required (multipart/form-data field name: file).' });
+    }
+
+    const text = await extractTextFromFilesOrUrl({
+      files: req.file,
+      cleanupLocalFiles: true,
+    });
+
+    return res.status(200).json({
+      message: 'Text extracted successfully from local uploaded file.',
+      fileName: req.file.originalname,
+      extractedText: text,
+    });
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    return res.status(500).json({
+      message: 'Failed to extract text from local uploaded file.',
+      error: errorMessage,
     });
   }
 });
