@@ -3,12 +3,20 @@ import requireJwt from '../middlewares/requireJwt';
 import { getClassroomClient, GoogleAuthError, downloadFromGoogleDriveUploadToGCSAndExtractText } from '../services/GoogleClassroomService';
 import { User } from '../database/models/userModel';
 import { upload } from '../utils/multer';
-import { extractTextFromFilesOrUrl } from '../utils/extractText';
-import courseWorkModel from '../database/models/courseWorkModel';
-import { gradeResult } from '../gradingWorker/grading';
+import { gradingQueue } from '../queue/gradingQueue';
 import resultModel from '../database/models/resultModel';
 
 const router = Router();
+
+function toIsoOrNull(value: unknown): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+
+  const parsed = value instanceof Date ? value : new Date(value as any);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
 router.get('/courses', requireJwt, async (req: Request, res: Response) => {
   try {
     const user = req.user as User;
@@ -144,159 +152,44 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
     };
     const courseId = req.params.courseId;
     const courseWorkId = req.params.courseWorkId;
-    const classroom = getClassroomClient(user);
-    let referenceMaterialText = '';
+    const safeCourseId = String(courseId);
+    const safeCourseWorkId = String(courseWorkId);
 
-    if (req.file) {
-      referenceMaterialText = await extractTextFromFilesOrUrl({
-        files: {
-          path: req.file.path,
-          originalname: req.file.originalname,
-          filename: req.file.filename,
-        },
-        cleanupLocalFiles: true,
-      });
-    }
+    const createdAtIso = toIsoOrNull(user.createdAt) || new Date().toISOString();
+    const updatedAtIso = toIsoOrNull(user.updatedAt) || createdAtIso;
 
-    let course = await courseWorkModel.findOne({ courseId, courseWorkId });
-    if (!course) {
-      if (!maxScore || !strictness || !rubricContext) {
-        return res.status(400).json({
-          message: 'First-time setup requires maxScore, strictness, and rubricContext.',
-        });
-      }
-
-      course = await courseWorkModel.create({
-        courseId,
-        courseWorkId,
+    const job = await gradingQueue.add('grade-coursework-submissions', {
+      user: {
+        id: String(user.id),
         googleId: user.googleId,
-        maxScore,
-        strictness,
-        rubricContext,
-      });
-    }
-
-    const teacherAnswer = referenceMaterialText.trim();
-
-    const questionPaperText = driveId
-      ? (await downloadFromGoogleDriveUploadToGCSAndExtractText(user, driveId)).text
-      : '';
-
-    const pageSize = req.query.pageSize ? Number(req.query.pageSize) : 50;
-    const statesQuery = req.query.states;
-    const states = Array.isArray(statesQuery)
-      ? statesQuery
-      : typeof statesQuery === 'string'
-      ? statesQuery.split(',').map((s) => s.trim()).filter(Boolean)
-      : undefined;
-
-    const queryParams: any = {
-      courseId,
-      courseWorkId,
-      pageSize,
-    };
-
-    if (states && states.length > 0) {
-      queryParams.states = states;
-    }
-    if (req.query.late !== undefined) {
-      queryParams.late = req.query.late;
-    }
-    if (req.query.previewVersion) {
-      queryParams.previewVersion = req.query.previewVersion;
-    }
-
-    const studentSubmissions: any[] = [];
-    let pageToken: string | undefined;
-
-    do {
-      queryParams.pageToken = pageToken;
-      const response = await classroom.courses.courseWork.studentSubmissions.list(queryParams as any);
-      studentSubmissions.push(...((response as any).data.studentSubmissions || []));
-      pageToken = (response as any).data.nextPageToken || undefined;
-    } while (pageToken);
-
-    const gradedSubmissions: any[] = [];
-
-    for (const submission of studentSubmissions) {
-      const attachments = submission?.assignmentSubmission?.attachments || [];
-      const gradedAttachments: any[] = [];
-
-      for (const attachment of attachments) {
-        const driveFileId = attachment?.driveFile?.id;
-        if (!driveFileId) {
-          continue;
-        }
-
-        try {
-          const studentAnswerFile = await downloadFromGoogleDriveUploadToGCSAndExtractText(user, driveFileId);
-          const submissionStudentId = submission.studentId || submission.userId;
-          if (!submissionStudentId) {
-            throw new Error('Missing student identifier on submission (expected studentId or userId).');
+        email: user.email,
+        fullName: user.fullName,
+        googleAccessToken: user.googleAccessToken,
+        googleRefreshToken: user.googleRefreshToken,
+        jwtSecureCode: user.jwtSecureCode,
+        createdAt: createdAtIso,
+        updatedAt: updatedAtIso,
+      },
+      courseId: safeCourseId,
+      courseWorkId: safeCourseWorkId,
+      driveId,
+      rubricContext,
+      strictness,
+      maxScore,
+      referenceFile: req.file
+        ? {
+            path: req.file.path,
+            originalname: req.file.originalname,
+            filename: req.file.filename,
           }
+        : undefined,
+    });
 
-          const grade = await gradeResult({
-            maxScore: Number(course.maxScore),
-            strictness: course.strictness,
-            rubricContext: course.rubricContext,
-            questionPaper: questionPaperText,
-            teacherAnswer,
-            studentAnswer: studentAnswerFile.text,
-            feedback: '',
-          });
-          const studentSubmission = await resultModel.findOne({
-            studentId: submissionStudentId,
-            courseWorkId,
-          })
-          if (studentSubmission) {
-            await resultModel.updateOne({
-              studentId: submissionStudentId,
-              courseWorkId,
-            }, {
-              $set: {
-                grade: grade.grade,
-                remark: grade.remark,
-                score: grade.score,
-                feedback: grade.feedback,
-              }
-            })
-          } else {
-            await resultModel.create({
-              studentId: submissionStudentId,
-              courseWorkId,
-              grade: grade.grade,
-              remark: grade.remark,
-              score: grade.score,
-              feedback: grade.feedback,
-            })
-          }
-
-
-          gradedAttachments.push({
-            driveFileId,
-            uploadedUrl: studentAnswerFile.uploadedUrl,
-            fileName: studentAnswerFile.fileName,
-            grade,
-          });
-        } catch (attachmentError) {
-          gradedAttachments.push({
-            driveFileId,
-            error: attachmentError instanceof Error ? attachmentError.message : 'Failed to process attachment',
-          });
-        }
-      }
-
-      gradedSubmissions.push({
-        ...submission,
-        gradedAttachments,
-      });
-    }
-
-    return res.status(200).json({
-      courseId,
-      courseWorkId,
-      teacherAnswerSource: teacherAnswer ? 'request.referenceFile' : null,
-      studentSubmissions: gradedSubmissions,
+    return res.status(202).json({
+      message: 'Grading started in background.',
+      jobId: job.id,
+      status: 'queued',
+      statusEndpoint: `/api/classroom/coursework/${safeCourseId}/${safeCourseWorkId}/submissions/jobs/${job.id}`,
     });
   } catch (error) {
     if (error instanceof GoogleAuthError) {
@@ -314,5 +207,73 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
     });
   }
 });
+
+router.get('/coursework/:courseId/:courseWorkId/submissions/jobs/:jobId', requireJwt, async (req: Request, res: Response) => {
+  try {
+    const courseId = String(req.params.courseId);
+    const courseWorkId = String(req.params.courseWorkId);
+    const jobId = String(req.params.jobId);
+
+    const job = await gradingQueue.getJob(jobId);
+    if (!job) {
+      return res.status(404).json({
+        message: 'Job not found.',
+      });
+    }
+
+    const data = job.data as any;
+    if (data.courseId !== courseId || data.courseWorkId !== courseWorkId) {
+      return res.status(404).json({
+        message: 'Job not found for this coursework.',
+      });
+    }
+
+    const state = await job.getState();
+    const progress = job.progress || { total: 0, processed: 0, failed: 0 };
+
+    const createdAtIso = toIsoOrNull(job.timestamp);
+    const finishedAtIso = toIsoOrNull(job.finishedOn);
+
+    return res.status(200).json({
+      jobId,
+      state,
+      progress,
+      result: job.returnvalue || null,
+      error: job.failedReason || null,
+      createdAt: createdAtIso,
+      finishedAt: finishedAtIso,
+    });
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    return res.status(500).json({
+      message: 'Failed to fetch job status.',
+      error: errorMessage,
+    });
+  }
+});
+
+router.get('/dashboard/:courseId/:courseWorkId',requireJwt, async (req: Request, res: Response) => {
+  try {
+    const courseId = String(req.params.courseId);
+    const courseWorkId = String(req.params.courseWorkId);
+
+    // Fetch all grading results for this coursework (student info already stored in DB)
+    const results = await resultModel.find({ courseWorkId });
+
+    return res.status(200).json({
+      courseId,
+      courseWorkId,
+      results,
+    });
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    console.error('Dashboard fetch failed:', error);
+
+    return res.status(500).json({
+      message: 'Failed to fetch dashboard data.',
+      error: errorMessage,
+    });
+  }
+})
 
 export default router;

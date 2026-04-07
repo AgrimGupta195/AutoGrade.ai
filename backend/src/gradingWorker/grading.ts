@@ -118,6 +118,8 @@ ${rubricContext}
 QUESTION:
 ${questionPaper}
 
+if there is no reference answer please make sure you will have to check yourself
+
 TEACHER'S REFERENCE ANSWER (PINECONE VECTOR SOURCE - AUTHORITATIVE):
 ${teacherAnswer}
 

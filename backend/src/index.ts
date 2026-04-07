@@ -11,6 +11,7 @@ import authRoute from './routes/authRoute';  // our authRoute
 import userRoute from './routes/userRoute';  // our userRoute
 import driveRoute from './routes/driveRoute';
 import classroomRoute from './routes/classroomRoute';
+import { startGradingWorker } from './workers/gradingWorker';
 // import aiWorkerRoute from './routes/aiWorkerRoute';
 import connectDB from './database/db';
 
@@ -87,6 +88,7 @@ const PORT = process.env.PORT || 3000;
 async function startServer() {
   try {
     await connectDB();
+    startGradingWorker();
     app.listen(PORT, () => {
       console.log(`server is running on http://localhost:${PORT}`);
     });

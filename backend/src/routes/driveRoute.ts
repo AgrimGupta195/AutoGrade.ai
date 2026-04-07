@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import requireJwt from '../middlewares/requireJwt';
 import type { User } from '../database/models/userModel';
+import { uploadBufferToGCS } from '../utils/gcs';
 import {
   GoogleAuthError,
   downloadFromGoogleDrive,
@@ -70,6 +71,30 @@ router.get('/process/:fileId', requireJwt, async (req: Request, res: Response) =
 
     return res.status(500).json({
       message: 'Failed to process Google Drive file.',
+      error,
+    });
+  }
+});
+
+// Temporary test-only endpoint for verifying GCS upload independently.
+router.get('/gcs/test', requireJwt, async (_req: Request, res: Response) => {
+  try {
+    const fileName = `gcs-test-${Date.now()}.txt`;
+    const buffer = Buffer.from(
+      `GCS test upload\nTimestamp: ${new Date().toISOString()}\nSource: autoGradeAi`
+    );
+
+    const signedUrl = await uploadBufferToGCS(buffer, fileName);
+
+    return res.status(200).json({
+      message: 'GCS upload test succeeded.',
+      fileName,
+      bufferLength: buffer.length,
+      signedUrl,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: 'Failed to upload test file to GCS.',
       error,
     });
   }
