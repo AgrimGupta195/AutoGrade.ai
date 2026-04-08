@@ -189,7 +189,7 @@ Return ONLY a valid JSON object. No explanation, no markdown, no extra text befo
   let response: any;
   try {
     response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+      model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
       contents: [{ text: prompt }],
     });
   } catch (error) {
