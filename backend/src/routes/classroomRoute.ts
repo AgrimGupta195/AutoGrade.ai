@@ -284,4 +284,113 @@ router.get('/dashboard/:courseId/:courseWorkId',requireJwt, async (req: Request,
   }
 })
 
+router.patch('/coursework/:courseId/:courseWorkId/submissions/marks', requireJwt, async (req: Request, res: Response) => {
+  try {
+    const user = req.user as User;
+    const classroom = getClassroomClient(user);
+    const courseId = String(req.params.courseId);
+    const courseWorkId = String(req.params.courseWorkId);
+    const previewVersion = typeof req.query.previewVersion === 'string' ? req.query.previewVersion : undefined;
+
+    const results = await resultModel.find({ courseWorkId }).lean();
+    if (!results.length) {
+      return res.status(404).json({
+        message: 'No graded results found in DB for this coursework.',
+        courseId,
+        courseWorkId,
+      });
+    }
+
+    const submissionsByStudentId = new Map<string, string>();
+    let pageToken: string | undefined;
+    do {
+      const listResponse = await classroom.courses.courseWork.studentSubmissions.list({
+        courseId,
+        courseWorkId,
+        pageSize: 100,
+        pageToken,
+      } as any);
+
+      const submissions = ((listResponse as any).data.studentSubmissions || []) as any[];
+      for (const submission of submissions) {
+        const submissionStudentId = submission.studentId || submission.userId;
+        const submissionId = submission.id;
+        if (submissionStudentId && submissionId) {
+          submissionsByStudentId.set(String(submissionStudentId), String(submissionId));
+        }
+      }
+
+      pageToken = (listResponse as any).data.nextPageToken || undefined;
+    } while (pageToken);
+
+    let patchedCount = 0;
+    let missingSubmissionCount = 0;
+    const failures: Array<{ studentId: string; reason: string }> = [];
+
+    for (const result of results) {
+      const studentId = String(result.studentId || '');
+      if (!studentId) {
+        failures.push({ studentId: '', reason: 'Missing studentId in DB result.' });
+        continue;
+      }
+
+      const submissionId = submissionsByStudentId.get(studentId);
+      if (!submissionId) {
+        missingSubmissionCount += 1;
+        failures.push({ studentId, reason: 'No matching Classroom student submission found.' });
+        continue;
+      }
+
+      const numericScore = Number(result.score);
+      if (!Number.isFinite(numericScore)) {
+        failures.push({ studentId, reason: `Invalid score in DB: ${String(result.score)}` });
+        continue;
+      }
+
+      try {
+        await classroom.courses.courseWork.studentSubmissions.patch({
+          courseId,
+          courseWorkId,
+          id: submissionId,
+          updateMask: 'draftGrade,assignedGrade',
+          previewVersion,
+          requestBody: {
+            draftGrade: numericScore,
+            assignedGrade: numericScore,
+          },
+        } as any);
+        patchedCount += 1;
+      } catch (error) {
+        failures.push({
+          studentId,
+          reason: error instanceof Error ? error.message : 'Unknown patch error',
+        });
+      }
+    }
+
+    return res.status(200).json({
+      message: 'Student submission marks sync completed.',
+      courseId,
+      courseWorkId,
+      totalResults: results.length,
+      patchedCount,
+      missingSubmissionCount,
+      failedCount: failures.length,
+      failures,
+    });
+  } catch (error) {
+    if (error instanceof GoogleAuthError) {
+      return res.status(error.code).json({
+        message: error.message,
+      });
+    }
+
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    return res.status(500).json({
+      message: 'Failed to update student submission marks from DB.',
+      error: errorMessage,
+    });
+  }
+});
+
 export default router;
