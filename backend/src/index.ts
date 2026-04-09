@@ -45,7 +45,7 @@ app.use(cors({
     credentials: true
 }))
 // middleware to parse json bodies
-app.use(json());
+app.use(json({ limit: '50mb' }));
 
 // authRoute
 app.use('/api/auth', authRoute);

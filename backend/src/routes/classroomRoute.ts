@@ -4,6 +4,7 @@ import { getClassroomClient, GoogleAuthError, downloadFromGoogleDriveUploadToGCS
 import { User } from '../database/models/userModel';
 import { upload } from '../utils/multer';
 import { gradingQueue } from '../queue/gradingQueue';
+import { uploadToGCS } from '../utils/gcs';
 import resultModel from '../database/models/resultModel';
 
 const router = Router();
@@ -158,6 +159,19 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
     const createdAtIso = toIsoOrNull(user.createdAt) || new Date().toISOString();
     const updatedAtIso = toIsoOrNull(user.updatedAt) || createdAtIso;
 
+    let referenceFileUrl: string | undefined;
+    if (req.file) {
+      try {
+        referenceFileUrl = await uploadToGCS(
+          req.file.path,
+          `reference-${Date.now()}-${req.file.originalname}`
+        );
+      } catch (uploadError) {
+        console.error('Failed to upload reference file to GCS:', uploadError);
+        // Don't fail the entire request, just proceed without reference file
+      }
+    }
+
     const job = await gradingQueue.add('grade-coursework-submissions', {
       user: {
         id: String(user.id),
@@ -176,13 +190,7 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
       rubricContext,
       strictness,
       maxScore,
-      referenceFile: req.file
-        ? {
-            path: req.file.path,
-            originalname: req.file.originalname,
-            filename: req.file.filename,
-          }
-        : undefined,
+      referenceFileUrl,
     });
 
     return res.status(202).json({

@@ -21,11 +21,7 @@ export type GradingJobPayload = {
   rubricContext?: string;
   strictness?: 'Easy' | 'Medium' | 'Hard';
   maxScore?: number;
-  referenceFile?: {
-    path: string;
-    originalname: string;
-    filename: string;
-  };
+  referenceFileUrl?: string;
 };
 
 const queueConnection = createRedisConnection();
