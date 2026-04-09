@@ -22,7 +22,7 @@ export async function processSubmissionGrading(
   onProgress?: (progress: { total: number; processed: number; failed: number }) => Promise<void> | void
 ): Promise<GradingJobResult> {
   const user = payload.user as unknown as User;
-  const { courseId, courseWorkId, driveId, maxScore, rubricContext, strictness, referenceFile } = payload;
+  const { courseId, courseWorkId, driveId, maxScore, rubricContext, strictness, referenceFileUrl } = payload;
 
   const classroom = getClassroomClient(user);
   let vectorWarning: string | null = null;
@@ -32,14 +32,10 @@ export async function processSubmissionGrading(
     vectorWarning = 'Vector store is disabled via ENABLE_VECTOR_STORE=false. Grading will use rubric/question context without Pinecone retrieval.';
   }
 
-  if (referenceFile) {
+  if (referenceFileUrl) {
     const referenceMaterialText = await extractTextFromFilesOrUrl({
-      files: {
-        path: referenceFile.path,
-        originalname: referenceFile.originalname,
-        filename: referenceFile.filename,
-      },
-      cleanupLocalFiles: true,
+      fileUrl: referenceFileUrl,
+      cleanupLocalFiles: false,
     });
 
     if (referenceMaterialText.trim() && vectorEnabled) {
