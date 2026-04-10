@@ -11,6 +11,7 @@ import {
   GoogleAuthError,
   downloadFromGoogleDrive,
   downloadFromGoogleDriveUploadToGCSAndExtractText,
+  uploadLocalFileToGoogleDrive,
 } from '../services/GoogleClassroomService';
 
 const router = Router();
@@ -125,6 +126,51 @@ router.post('/extract/local', requireJwt, upload, async (req: Request, res: Resp
       message: 'Failed to extract text from local uploaded file.',
       error: errorMessage,
     });
+  }
+});
+
+// Temporary test-only endpoint for local file -> Google Drive upload.
+router.post('/upload/local', requireJwt, upload, async (req: Request, res: Response) => {
+  try {
+    const user = req.user as User;
+
+    if (!req.file) {
+      return res.status(400).json({ message: 'file is required (multipart/form-data field name: file).' });
+    }
+
+    const folderId = typeof req.body?.folderId === 'string' && req.body.folderId.trim()
+      ? req.body.folderId.trim()
+      : undefined;
+    const customFileName = typeof req.body?.fileName === 'string' && req.body.fileName.trim()
+      ? req.body.fileName.trim()
+      : req.file.originalname;
+
+    const uploaded = await uploadLocalFileToGoogleDrive(
+      user,
+      req.file.path,
+      customFileName,
+      req.file.mimetype,
+      folderId
+    );
+
+    return res.status(200).json({
+      driveId: uploaded.fileId,
+    });
+  } catch (error) {
+    if (error instanceof GoogleAuthError) {
+      return res.status(error.code).json({ message: error.message });
+    }
+
+    return res.status(500).json({
+      message: 'Failed to upload file to Google Drive.',
+      error,
+    });
+  } finally {
+    if (req.file?.path) {
+      await fs.promises.unlink(req.file.path).catch(() => {
+        // Ignore cleanup errors for temp upload files.
+      });
+    }
   }
 });
 

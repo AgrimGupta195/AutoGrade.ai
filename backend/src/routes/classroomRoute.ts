@@ -1,11 +1,13 @@
 import { Request, Response, Router } from 'express';
 import requireJwt from '../middlewares/requireJwt';
-import { getClassroomClient, GoogleAuthError, downloadFromGoogleDriveUploadToGCSAndExtractText } from '../services/GoogleClassroomService';
+import fs from 'fs';
+import { getClassroomClient, GoogleAuthError, downloadFromGoogleDriveUploadToGCSAndExtractText, uploadLocalFileToGoogleDrive } from '../services/GoogleClassroomService';
 import { User } from '../database/models/userModel';
 import { upload } from '../utils/multer';
 import { gradingQueue } from '../queue/gradingQueue';
 import { uploadToGCS } from '../utils/gcs';
 import resultModel from '../database/models/resultModel';
+import courseWorkModel from '../database/models/courseWorkModel';
 
 const router = Router();
 
@@ -16,6 +18,23 @@ function toIsoOrNull(value: unknown): string | null {
 
   const parsed = value instanceof Date ? value : new Date(value as any);
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+function toGoogleClassroomDueDate(value: unknown): { year: number; month: number; day: number } | undefined {
+  if (!value) {
+    return undefined;
+  }
+
+  const parsed = value instanceof Date ? value : new Date(String(value));
+  if (Number.isNaN(parsed.getTime())) {
+    return undefined;
+  }
+
+  return {
+    year: parsed.getUTCFullYear(),
+    month: parsed.getUTCMonth() + 1,
+    day: parsed.getUTCDate(),
+  };
 }
 
 router.get('/courses', requireJwt, async (req: Request, res: Response) => {
@@ -88,12 +107,23 @@ router.get('/courses', requireJwt, async (req: Request, res: Response) => {
 //     });
 //   }
 // });
-router.get('/coursework/:courseId',requireJwt, async (req: Request, res: Response) => {
+router.get('/coursework/created/:courseId',requireJwt, async (req: Request, res: Response) => {
   try {
     const user = req.user as User;
     const courseId = req.params.courseId;
     const classroom = getClassroomClient(user);
-    const pageSize = req.query.pageSize ? Number(req.query.pageSize) : 50;
+    const storedCourseWork = await courseWorkModel.find({
+      courseId,
+      googleId: user.googleId,
+    }).lean();
+    const storedCourseWorkIds = new Set(storedCourseWork.map((item) => String(item.courseWorkId)));
+
+    if (storedCourseWorkIds.size === 0) {
+      return res.status(200).json({
+        courseWork: [],
+      });
+    }
+
     const courseWorkStatesQuery = req.query.courseWorkStates;
     const courseWorkStates = Array.isArray(courseWorkStatesQuery)
       ? courseWorkStatesQuery
@@ -103,7 +133,6 @@ router.get('/coursework/:courseId',requireJwt, async (req: Request, res: Respons
 
     const queryParams: any = {
       courseId,
-      pageSize,
     };
 
     if (req.query.orderBy) {
@@ -122,7 +151,73 @@ router.get('/coursework/:courseId',requireJwt, async (req: Request, res: Respons
     do {
       queryParams.pageToken = pageToken;
       const response = await classroom.courses.courseWork.list(queryParams as any);
-      courseWork.push(...((response as any).data.courseWork || []));
+      const classroomCourseWork = ((response as any).data.courseWork || []) as any[];
+      courseWork.push(...classroomCourseWork.filter((item) => item?.id && !storedCourseWorkIds.has(String(item.id))));
+      pageToken = (response as any).data.nextPageToken || undefined;
+    } while (pageToken);
+
+    return res.status(200).json({
+      courseWork,
+    });
+  } catch (error) {
+    if (error instanceof GoogleAuthError) {
+      return res.status(error.code).json({
+        message: error.message,
+      });
+    }
+    return res.status(500).json({
+      message: 'Failed to fetch Google Classroom course work.',
+      error,
+    });
+  }
+});
+
+router.get('/coursework/notCreated/:courseId',requireJwt, async (req: Request, res: Response) => {
+  try {
+    const user = req.user as User;
+    const courseId = req.params.courseId;
+    const classroom = getClassroomClient(user);
+    const storedCourseWork = await courseWorkModel.find({
+      courseId,
+      googleId: user.googleId,
+    }).lean();
+    const storedCourseWorkIds = new Set(storedCourseWork.map((item) => String(item.courseWorkId)));
+
+    if (storedCourseWorkIds.size === 0) {
+      return res.status(200).json({
+        courseWork: [],
+      });
+    }
+
+    const courseWorkStatesQuery = req.query.courseWorkStates;
+    const courseWorkStates = Array.isArray(courseWorkStatesQuery)
+      ? courseWorkStatesQuery
+      : typeof courseWorkStatesQuery === 'string'
+      ? courseWorkStatesQuery.split(',').map((s) => s.trim()).filter(Boolean)
+      : undefined;
+
+    const queryParams: any = {
+      courseId,
+    };
+
+    if (req.query.orderBy) {
+      queryParams.orderBy = req.query.orderBy;
+    }
+    if (courseWorkStates && courseWorkStates.length > 0) {
+      queryParams.courseWorkStates = courseWorkStates;
+    }
+    if (req.query.previewVersion) {
+      queryParams.previewVersion = req.query.previewVersion;
+    }
+
+    const courseWork: any[] = [];
+    let pageToken: string | undefined;
+
+    do {
+      queryParams.pageToken = pageToken;
+      const response = await classroom.courses.courseWork.list(queryParams as any);
+      const classroomCourseWork = ((response as any).data.courseWork || []) as any[];
+      courseWork.push(...classroomCourseWork.filter((item) => item?.id && storedCourseWorkIds.has(String(item.id))));
       pageToken = (response as any).data.nextPageToken || undefined;
     } while (pageToken);
 
@@ -283,6 +378,108 @@ router.get('/dashboard/:courseId/:courseWorkId',requireJwt, async (req: Request,
     });
   }
 })
+
+router.post('/createCoursework/:courseId', requireJwt,upload, async (req: Request, res: Response) => {
+  try {
+    const user = req.user as User;
+    const classroom = getClassroomClient(user);
+    const courseId = String(req.params.courseId);
+    const { title, description, maxPoints, dueDate } = req.body as {
+      title?: string;
+      description?: string;
+      maxPoints?: number;
+      dueDate?: string;
+    };
+    const parsedDueDate = toGoogleClassroomDueDate(dueDate);
+
+    if (!req.file) {
+      return res.status(400).json({
+        message: 'file is required (multipart/form-data field name: file).',
+      });
+    }
+
+    const uploaded = await uploadLocalFileToGoogleDrive(
+      user,
+      req.file.path,
+      req.file.originalname,
+      req.file.mimetype
+    );
+
+    const createCourseWorkResponse = await classroom.courses.courseWork.create({
+      courseId,
+      requestBody: {
+        title,
+        description,
+        maxPoints,
+        dueDate: parsedDueDate,
+        workType: 'ASSIGNMENT',
+        materials: [
+          {
+            driveFile: {
+              driveFile: {
+                id: uploaded.fileId,
+              },
+              shareMode: 'VIEW',
+            },
+          },
+        ],
+        state: 'PUBLISHED',
+      },
+    } as any);
+
+    const courseworkId = createCourseWorkResponse.data.id;
+    if (!courseworkId) {
+      return res.status(502).json({
+        message: 'Google Classroom did not return a coursework ID.',
+      });
+    }
+
+    await courseWorkModel.create({
+      googleId: user.googleId,
+      courseWorkId: courseworkId,
+      courseId: courseId,
+    });
+    
+    return res.status(201).json({
+      courseworkId,
+      driveId: uploaded.fileId,
+    });
+  } catch (error) {
+    if (error instanceof GoogleAuthError) {
+      return res.status(error.code).json({
+        message: error.message,
+      });
+    }
+
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    console.error('Create coursework failed:', error);
+
+    return res.status(500).json({
+      message: 'Failed to create coursework.',
+      error: errorMessage,
+    });
+  } finally {
+    if (req.file?.path) {
+      await fs.promises.unlink(req.file.path).catch(() => {
+        // Ignore cleanup errors for temp upload files.
+      });
+    }
+  }
+});
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 router.patch('/coursework/:courseId/:courseWorkId/submissions/marks', requireJwt, async (req: Request, res: Response) => {
   try {

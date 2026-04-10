@@ -26,7 +26,7 @@ Base URL prefix for all routes below: `https://autograde-ai-9zve.onrender.com`
 Purpose: Root welcome text.
 
 2. `GET /health`
-Purpose: Health + OAuth config snapshot.
+Purpose: Health check plus Google OAuth config snapshot.
 
 3. `GET /test`
 Purpose: Backend-served HTML test console.
@@ -37,30 +37,30 @@ Purpose: Backend-served HTML test console.
 Body:
 ```json
 {
-	"email": "teacher@example.com",
-	"fullName": "Teacher Name"
+  "email": "teacher@example.com",
+  "fullName": "Teacher Name"
 }
 ```
-Response includes `authToken`.
+Purpose: Local login with auto-signup fallback.
 
 2. `POST /api/auth/signup`
 Body:
 ```json
 {
-	"email": "teacher@example.com",
-	"fullName": "Teacher Name"
+  "email": "teacher@example.com",
+  "fullName": "Teacher Name"
 }
 ```
-Response includes `authToken`.
+Purpose: Local account creation.
 
 3. `GET /api/auth/google`
 Purpose: Start Google OAuth login.
 
 4. `GET /api/auth/google/signup`
-Purpose: Same OAuth flow, explicit signup entry.
+Purpose: Start Google OAuth signup flow.
 
 5. `GET /api/auth/google/callback`
-Purpose: OAuth callback endpoint. Frontend generally does not call this directly.
+Purpose: OAuth callback endpoint. Frontend usually does not call this directly.
 
 ### User Routes (Protected)
 
@@ -70,45 +70,71 @@ Purpose: Current authenticated user profile.
 ### Classroom Routes (Protected)
 
 1. `GET /api/classroom/courses`
+Purpose: List active Google Classroom courses.
 Query (optional): `pageSize`
 
-2. `GET /api/classroom/coursework/:courseId`
-Path params: `courseId`
-Query (optional): `pageSize`, `orderBy`, `courseWorkStates`, `previewVersion`
+2. `GET /api/classroom/coursework/created/:courseId`
+Purpose: Return only coursework whose `courseWorkId` already exists in `courseWorkModel` for the current user and course.
+Query (optional): `orderBy`, `courseWorkStates`, `previewVersion`
 
-3. `POST /api/classroom/coursework/:courseId/:courseWorkId/submissions`
+3. `GET /api/classroom/coursework/notCreated/:courseId`
+Purpose: Return only coursework whose `courseWorkId` does not exist in `courseWorkModel` for the current user and course.
+Query (optional): `orderBy`, `courseWorkStates`, `previewVersion`
+
+4. `POST /api/classroom/createCoursework/:courseId`
+Purpose: Create a Classroom assignment from an uploaded file and return `courseworkId` plus `driveId`.
+Content-Type: `multipart/form-data`
+Form fields:
+- `file` required
+- `title`
+- `description`
+- `maxPoints`
+- `dueDate`
+
+5. `POST /api/classroom/coursework/:courseId/:courseWorkId/submissions`
+Purpose: Start background grading for submitted coursework.
 Path params: `courseId`, `courseWorkId`
 Content-Type: `multipart/form-data`
-Form fields (all optional except path params):
+Form fields:
 - `driveId`
 - `rubricContext`
 - `strictness` (`Easy` | `Medium` | `Hard`)
 - `maxScore`
-- `file` (reference material)
+- `file` optional reference material
+Response: queued job metadata including `jobId`.
 
-Response returns job metadata with `jobId`.
+6. `GET /api/classroom/coursework/:courseId/:courseWorkId/submissions/jobs/:jobId`
+Purpose: Poll background grading job status and result.
 
-4. `GET /api/classroom/coursework/:courseId/:courseWorkId/submissions/jobs/:jobId`
-Purpose: Poll background grading job status/result.
-
-5. `GET /api/classroom/dashboard/:courseId/:courseWorkId`
+7. `GET /api/classroom/dashboard/:courseId/:courseWorkId`
 Purpose: Fetch saved grading results for dashboard use.
 
-### Drive/OCR Routes (Protected)
+8. `PATCH /api/classroom/coursework/:courseId/:courseWorkId/submissions/marks`
+Purpose: Sync stored scores back to Google Classroom student submissions.
+
+### Drive Routes (Protected)
 
 1. `GET /api/drive/download/:fileId`
-Purpose: Download a Drive file to temp storage (test utility).
+Purpose: Download a Drive file to temp storage for verification.
 
 2. `GET /api/drive/process/:fileId`
-Purpose: End-to-end Drive -> GCS -> OCR flow (test utility).
+Purpose: End-to-end Drive -> GCS -> OCR flow for verification.
 
 3. `GET /api/drive/gcs/test`
 Purpose: GCS upload smoke test.
 
 4. `POST /api/drive/extract/local`
+Purpose: OCR/text extraction from a local upload.
 Content-Type: `multipart/form-data`
 Form field: `file`
-Purpose: OCR/text extraction from local upload.
+
+5. `POST /api/drive/upload/local`
+Purpose: Upload a local file to Google Drive and return `driveId`.
+Content-Type: `multipart/form-data`
+Form fields:
+- `file` required
+- `fileName` optional
+- `folderId` optional
 
 ## Quick Frontend Usage Pattern
 
