@@ -73,12 +73,12 @@ Purpose: Current authenticated user profile.
 Purpose: List active Google Classroom courses.
 Query (optional): `pageSize`
 
-2. `GET /api/classroom/coursework/created/:courseId`
-Purpose: Return only coursework whose `courseWorkId` already exists in `courseWorkModel` for the current user and course.
+2. `GET /api/classroom/coursework/notCreated/:courseId`
+Purpose: Return only coursework whose `courseWorkId` does NOT exist in the database yet for the current user and course.
 Query (optional): `orderBy`, `courseWorkStates`, `previewVersion`
 
-3. `GET /api/classroom/coursework/notCreated/:courseId`
-Purpose: Return only coursework whose `courseWorkId` does not exist in `courseWorkModel` for the current user and course.
+3. `GET /api/classroom/coursework/created/:courseId`
+Purpose: Return only coursework whose `courseWorkId` already exists in the database for the current user and course.
 Query (optional): `orderBy`, `courseWorkStates`, `previewVersion`
 
 4. `POST /api/classroom/createCoursework/:courseId`
@@ -135,6 +135,18 @@ Form fields:
 - `file` required
 - `fileName` optional
 - `folderId` optional
+
+## Production Readiness Notes
+
+### Critical Fixes Applied
+- CourseWork schema mismatch resolved: `createCoursework` now stores `maxScore`, `strictness`, and `rubricContext` defaults to prevent database validation errors.
+- Route naming normalized: `/coursework/created/:courseId` now returns stored coursework; `/coursework/notCreated/:courseId` returns un-synced coursework.
+
+### Recommended Before Production
+1. **Gate Test-Only Drive Endpoints**: Routes `/api/drive/download/:fileId`, `/api/drive/process/:fileId`, `/api/drive/gcs/test`, `/api/drive/extract/local` are test utilities. Either remove them or gate behind `NODE_ENV !== 'production'` check.
+2. **Add Security Middleware**: Install and apply `helmet` for security headers, `express-rate-limit` for rate limiting on auth/upload/Drive routes.
+3. **Review Auto-Signup**: The `/api/auth/login` endpoint auto-creates users if not found. Ensure this matches your intended onboarding flow.
+4. **Remove or Gate Sensitive Logs**: `console.log` statements in grading and worker routes should use structured logging (Winston/Pino) with log level controls in production.
 
 ## Quick Frontend Usage Pattern
 

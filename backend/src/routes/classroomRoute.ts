@@ -107,7 +107,7 @@ router.get('/courses', requireJwt, async (req: Request, res: Response) => {
 //     });
 //   }
 // });
-router.get('/coursework/created/:courseId',requireJwt, async (req: Request, res: Response) => {
+router.get('/coursework/notCreated/:courseId',requireJwt, async (req: Request, res: Response) => {
   try {
     const user = req.user as User;
     const courseId = req.params.courseId;
@@ -172,7 +172,7 @@ router.get('/coursework/created/:courseId',requireJwt, async (req: Request, res:
   }
 });
 
-router.get('/coursework/notCreated/:courseId',requireJwt, async (req: Request, res: Response) => {
+router.get('/coursework/created/:courseId',requireJwt, async (req: Request, res: Response) => {
   try {
     const user = req.user as User;
     const courseId = req.params.courseId;
@@ -438,6 +438,9 @@ router.post('/createCoursework/:courseId', requireJwt,upload, async (req: Reques
       googleId: user.googleId,
       courseWorkId: courseworkId,
       courseId: courseId,
+      maxScore: maxPoints || 0,
+      strictness: 'Medium',
+      rubricContext: description || '',
     });
     
     return res.status(201).json({
@@ -466,19 +469,6 @@ router.post('/createCoursework/:courseId', requireJwt,upload, async (req: Reques
     }
   }
 });
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 router.patch('/coursework/:courseId/:courseWorkId/submissions/marks', requireJwt, async (req: Request, res: Response) => {
