@@ -17,6 +17,7 @@ const GOOGLE_AUTH_SCOPES = [
   'https://www.googleapis.com/auth/classroom.coursework.students.readonly',
   'https://www.googleapis.com/auth/classroom.coursework.students',
   'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/drive.file'
 ];
 
 const GOOGLE_AUTH_OPTIONS = {
