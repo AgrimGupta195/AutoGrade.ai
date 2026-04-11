@@ -249,6 +249,7 @@
           <input id="referenceFile" type="file" />
         </div>
         <button id="submitBtn">Run Grading Flow</button>
+        <button id="syncMarksBtn">Sync Marks (PATCH)</button>
       </div>
 
       <div class="card">
@@ -448,6 +449,22 @@
         });
       }
 
+      async function syncMarks() {
+        const courseId = qs("courseId").value.trim();
+        const courseWorkId = qs("courseWorkId").value.trim();
+
+        if (!courseId || !courseWorkId) {
+          throw new Error("Course ID and Coursework ID are required.");
+        }
+
+        return apiFetch(
+          "/api/classroom/coursework/" + encodeURIComponent(courseId) + "/" + encodeURIComponent(courseWorkId) + "/submissions/marks",
+          {
+            method: "PATCH",
+          }
+        );
+      }
+
       qs("loginBtn").addEventListener("click", async function () {
         try {
           setStatus("Logging in...", "");
@@ -504,6 +521,17 @@
           setStatus("Submissions flow completed.", "ok");
         } catch (err) {
           setStatus(err.message || "Failed to process submissions", "err");
+        }
+      });
+
+      qs("syncMarksBtn").addEventListener("click", async function () {
+        try {
+          setStatus("Syncing marks to Google Classroom...", "");
+          const data = await syncMarks();
+          setOutput(data);
+          setStatus("Marks synced.", "ok");
+        } catch (err) {
+          setStatus(err.message || "Failed to sync marks", "err");
         }
       });
 

@@ -4,7 +4,6 @@ import { extractTextFromFilesOrUrl } from '../utils/extractText';
 import courseWorkModel from '../database/models/courseWorkModel';
 import resultModel from '../database/models/resultModel';
 import { gradeResult } from '../gradingWorker/grading';
-import { getRelevantTextByParentId, getStoredTextById, isVectorStoreEnabled, storeText, storeTextChunks } from '../gradingWorker/vectors';
 import { GradingJobPayload } from '../queue/gradingQueue';
 
 export type GradingJobResult = {
@@ -19,34 +18,40 @@ export type GradingJobResult = {
 
 export async function processSubmissionGrading(
   payload: GradingJobPayload,
-  onProgress?: (progress: { total: number; processed: number; failed: number }) => Promise<void> | void
+  onProgress?: (progress: { total: number; processed: number; failed: number }) => Promise<void> | void,
+  onDebug?: (message: string, meta?: Record<string, unknown>) => Promise<void> | void
 ): Promise<GradingJobResult> {
   const user = payload.user as unknown as User;
   const { courseId, courseWorkId, driveId, maxScore, rubricContext, strictness, referenceFileUrl } = payload;
 
-  const classroom = getClassroomClient(user);
-  let vectorWarning: string | null = null;
-  const vectorEnabled = isVectorStoreEnabled();
-
-  if (!vectorEnabled) {
-    vectorWarning = 'Vector store is disabled via ENABLE_VECTOR_STORE=false. Grading will use rubric/question context without Pinecone retrieval.';
+  if (onDebug) {
+    await onDebug('Starting grading payload processing.', {
+      courseId,
+      courseWorkId,
+      hasDriveId: Boolean(driveId),
+      hasReferenceFileUrl: Boolean(referenceFileUrl),
+    });
   }
 
+  const classroom = getClassroomClient(user);
+  const vectorWarning = 'Vector usage is disabled. Grading uses direct reference text + rubric context.';
+  let teacherAnswer = '';
+
   if (referenceFileUrl) {
+    if (onDebug) {
+      await onDebug('Extracting reference material text.', { referenceFileUrl });
+    }
     const referenceMaterialText = await extractTextFromFilesOrUrl({
       fileUrl: referenceFileUrl,
       cleanupLocalFiles: false,
     });
 
-    if (referenceMaterialText.trim() && vectorEnabled) {
-      try {
-        await storeText(`${courseWorkId}_reference`, referenceMaterialText);
-        await storeTextChunks(`${courseWorkId}_reference`, referenceMaterialText);
-      } catch (vectorError) {
-        vectorWarning =
-          vectorError instanceof Error
-            ? `Reference vector storage skipped: ${vectorError.message}`
-            : 'Reference vector storage skipped due to embedding error.';
+    if (referenceMaterialText.trim()) {
+      teacherAnswer = referenceMaterialText;
+      if (onDebug) {
+        await onDebug('Reference material extracted for direct grading context.', {
+          length: referenceMaterialText.length,
+        });
       }
     }
   }
@@ -65,11 +70,14 @@ export async function processSubmissionGrading(
       strictness,
       rubricContext,
     });
-  }
 
-  const teacherAnswer = vectorEnabled
-    ? await getStoredTextById(`${courseWorkId}_reference`)
-    : null;
+    if (onDebug) {
+      await onDebug('Created coursework config in database for first-time setup.', {
+        courseId,
+        courseWorkId,
+      });
+    }
+  }
 
   const questionPaperText = driveId
     ? (await downloadFromGoogleDriveUploadToGCSAndExtractText(user, driveId)).text
@@ -91,6 +99,12 @@ export async function processSubmissionGrading(
     pageToken = (response as any).data.nextPageToken || undefined;
   } while (pageToken);
 
+  if (onDebug) {
+    await onDebug('Fetched student submissions.', {
+      submissionsCount: studentSubmissions.length,
+    });
+  }
+
   let total = 0;
   for (const submission of studentSubmissions) {
     const attachments = submission?.assignmentSubmission?.attachments || [];
@@ -101,6 +115,9 @@ export async function processSubmissionGrading(
   let failed = 0;
   if (onProgress) {
     await onProgress({ total, processed, failed });
+  }
+  if (onDebug) {
+    await onDebug('Computed total attachments to process.', { totalAttachments: total });
   }
 
   for (const submission of studentSubmissions) {
@@ -113,26 +130,16 @@ export async function processSubmissionGrading(
       }
 
       try {
+        if (onDebug) {
+          await onDebug('Processing attachment.', {
+            submissionId: submission?.id || null,
+            driveFileId,
+          });
+        }
         const studentAnswerFile = await downloadFromGoogleDriveUploadToGCSAndExtractText(user, driveFileId);
         const submissionStudentId = submission.studentId || submission.userId;
         if (!submissionStudentId) {
           throw new Error('Missing student identifier on submission (expected studentId or userId).');
-        }
-
-        let relevantTeacherAnswer = '';
-        if (vectorEnabled) {
-          try {
-            relevantTeacherAnswer = await getRelevantTextByParentId(
-              `${courseWorkId}_reference`,
-              studentAnswerFile.text,
-              3
-            );
-          } catch (vectorError) {
-            vectorWarning =
-              vectorError instanceof Error
-                ? `Relevant chunk retrieval skipped: ${vectorError.message}`
-                : 'Relevant chunk retrieval skipped due to embedding error.';
-          }
         }
 
         const grade = await gradeResult({
@@ -140,7 +147,7 @@ export async function processSubmissionGrading(
           strictness: course.strictness,
           rubricContext: course.rubricContext,
           questionPaper: questionPaperText,
-          teacherAnswer: relevantTeacherAnswer || teacherAnswer || '',
+          teacherAnswer: teacherAnswer || '',
           studentAnswer: studentAnswerFile.text,
           feedback: '',
         });
@@ -193,6 +200,13 @@ export async function processSubmissionGrading(
         }
       } catch (error) {
         failed += 1;
+        if (onDebug) {
+          await onDebug('Attachment grading failed.', {
+            submissionId: submission?.id || null,
+            driveFileId,
+            error: error instanceof Error ? error.message : 'Unknown error',
+          });
+        }
       } finally {
         processed += 1;
         if (onProgress) {
@@ -202,10 +216,18 @@ export async function processSubmissionGrading(
     }
   }
 
+  if (onDebug) {
+    await onDebug('Grading payload processing completed.', {
+      gradedSubmissions: studentSubmissions.length,
+      gradedAttachments: processed,
+      failedAttachments: failed,
+    });
+  }
+
   return {
     courseId,
     courseWorkId,
-    teacherAnswerSource: teacherAnswer ? `${courseWorkId}_reference` : null,
+    teacherAnswerSource: teacherAnswer ? 'reference_file' : null,
     vectorWarning,
     gradedSubmissions: studentSubmissions.length,
     gradedAttachments: processed,

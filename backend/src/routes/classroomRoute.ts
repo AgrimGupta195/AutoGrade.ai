@@ -285,6 +285,7 @@ router.get('/coursework/created/:courseId',requireJwt, async (req: Request, res:
 router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, upload, async (req: Request, res: Response) => {
   try {
     const user = req.user as User;
+    const requestId = `grade-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const { driveId, rubricContext, strictness, maxScore } = req.body as {
       driveId?: string;
       rubricContext?: string;
@@ -331,10 +332,25 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
       strictness,
       maxScore,
       referenceFileUrl,
+      debug: {
+        requestId,
+        enqueuedAt: new Date().toISOString(),
+        initiatedBy: user.email,
+      },
+    });
+
+    console.log('[GradingJob] queued', {
+      requestId,
+      jobId: job.id,
+      courseId: safeCourseId,
+      courseWorkId: safeCourseWorkId,
+      hasDriveId: Boolean(driveId),
+      hasReferenceFile: Boolean(referenceFileUrl),
     });
 
     return res.status(202).json({
       message: 'Grading started in background.',
+      requestId,
       jobId: job.id,
       status: 'queued',
       statusEndpoint: `/api/classroom/coursework/${safeCourseId}/${safeCourseWorkId}/submissions/jobs/${job.id}`,
@@ -378,17 +394,22 @@ router.get('/coursework/:courseId/:courseWorkId/submissions/jobs/:jobId', requir
 
     const state = await job.getState();
     const progress = job.progress || { total: 0, processed: 0, failed: 0 };
+    const attemptsMade = typeof job.attemptsMade === 'number' ? job.attemptsMade : 0;
 
     const createdAtIso = toIsoOrNull(job.timestamp);
+    const processedAtIso = toIsoOrNull(job.processedOn);
     const finishedAtIso = toIsoOrNull(job.finishedOn);
 
     return res.status(200).json({
       jobId,
       state,
       progress,
+      attemptsMade,
       result: job.returnvalue || null,
       error: job.failedReason || null,
+      requestId: (job.data as any)?.debug?.requestId || null,
       createdAt: createdAtIso,
+      processedAt: processedAtIso,
       finishedAt: finishedAtIso,
     });
   } catch (error) {

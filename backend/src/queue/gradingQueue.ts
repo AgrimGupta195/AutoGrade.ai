@@ -22,6 +22,11 @@ export type GradingJobPayload = {
   strictness?: 'Easy' | 'Medium' | 'Hard';
   maxScore?: number;
   referenceFileUrl?: string;
+  debug?: {
+    requestId: string;
+    enqueuedAt: string;
+    initiatedBy: string;
+  };
 };
 
 const queueConnection = createRedisConnection();
