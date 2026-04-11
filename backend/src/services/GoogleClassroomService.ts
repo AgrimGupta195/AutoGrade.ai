@@ -70,9 +70,31 @@ export async function downloadFromGoogleDrive(user: User, fileId: string): Promi
     );
     return Buffer.from(response.data as ArrayBuffer);
   } catch (error) {
+    const typedError = error as {
+      code?: number;
+      response?: {
+        status?: number;
+        data?: {
+          error?: {
+            message?: string;
+          };
+        };
+      };
+      message?: string;
+    };
+    const statusCode = typedError.code || typedError.response?.status || 500;
+    const apiMessage = typedError.response?.data?.error?.message || typedError.message || 'Unknown Google Drive error.';
+
+    if (statusCode === 403 && /insufficient authentication scopes/i.test(apiMessage)) {
+      throw new GoogleAuthError(
+        403,
+        'Google authorization is missing required scopes. Please reconnect your Google account and grant Drive permissions again.'
+      );
+    }
+
     throw new GoogleAuthError(
-      500,
-      `Failed to download file from Google Drive: ${(error as Error).message}`
+      statusCode,
+      `Failed to download file from Google Drive: ${apiMessage}`
     );
   }
 }
@@ -132,9 +154,31 @@ export async function uploadLocalFileToGoogleDrive(
       webContentLink: uploaded.webContentLink || undefined,
     };
   } catch (error) {
+    const typedError = error as {
+      code?: number;
+      response?: {
+        status?: number;
+        data?: {
+          error?: {
+            message?: string;
+          };
+        };
+      };
+      message?: string;
+    };
+    const statusCode = typedError.code || typedError.response?.status || 500;
+    const apiMessage = typedError.response?.data?.error?.message || typedError.message || 'Unknown Google Drive error.';
+
+    if (statusCode === 403 && /insufficient authentication scopes/i.test(apiMessage)) {
+      throw new GoogleAuthError(
+        403,
+        'Google authorization is missing required Drive upload scopes. Please reconnect your Google account and grant Drive permissions again.'
+      );
+    }
+
     throw new GoogleAuthError(
-      500,
-      `Failed to upload file to Google Drive: ${(error as Error).message}`
+      statusCode,
+      `Failed to upload file to Google Drive: ${apiMessage}`
     );
   }
 }

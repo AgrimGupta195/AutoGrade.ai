@@ -90,6 +90,11 @@ Form fields:
 - `description`
 - `maxPoints`
 - `dueDate`
+- `dueTime` optional (`HH:mm` or `HH:mm:ss`)
+
+Notes:
+- If `dueDate` is provided and `dueTime` is omitted, backend defaults to `23:59:00`.
+- `maxPoints` is normalized to a number before sending to Google Classroom.
 
 5. `POST /api/classroom/coursework/:courseId/:courseWorkId/submissions`
 Purpose: Start background grading for submitted coursework.

@@ -37,6 +37,51 @@ function toGoogleClassroomDueDate(value: unknown): { year: number; month: number
   };
 }
 
+function toGoogleClassroomDueTime(
+  dueDateValue: unknown,
+  dueTimeValue?: unknown
+): { hours: number; minutes: number; seconds: number; nanos: number } | undefined {
+  if (!dueDateValue) {
+    return undefined;
+  }
+
+  if (typeof dueTimeValue === 'string' && dueTimeValue.trim()) {
+    const parsed = dueTimeValue.trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (parsed) {
+      const hours = Number(parsed[1]);
+      const minutes = Number(parsed[2]);
+      const seconds = parsed[3] ? Number(parsed[3]) : 0;
+
+      if (
+        Number.isInteger(hours) &&
+        Number.isInteger(minutes) &&
+        Number.isInteger(seconds) &&
+        hours >= 0 &&
+        hours <= 23 &&
+        minutes >= 0 &&
+        minutes <= 59 &&
+        seconds >= 0 &&
+        seconds <= 59
+      ) {
+        return {
+          hours,
+          minutes,
+          seconds,
+          nanos: 0,
+        };
+      }
+    }
+  }
+
+  // Classroom API requires dueTime when dueDate is set. Default to end of day.
+  return {
+    hours: 23,
+    minutes: 59,
+    seconds: 0,
+    nanos: 0,
+  };
+}
+
 router.get('/courses', requireJwt, async (req: Request, res: Response) => {
   try {
     const user = req.user as User;
@@ -384,13 +429,19 @@ router.post('/createCoursework/:courseId', requireJwt,upload, async (req: Reques
     const user = req.user as User;
     const classroom = getClassroomClient(user);
     const courseId = String(req.params.courseId);
-    const { title, description, maxPoints, dueDate } = req.body as {
+    const { title, description, maxPoints, dueDate, dueTime } = req.body as {
       title?: string;
       description?: string;
-      maxPoints?: number;
+      maxPoints?: string | number;
       dueDate?: string;
+      dueTime?: string;
     };
     const parsedDueDate = toGoogleClassroomDueDate(dueDate);
+    const parsedDueTime = toGoogleClassroomDueTime(parsedDueDate, dueTime);
+    const normalizedMaxPoints =
+      maxPoints === undefined || maxPoints === null || String(maxPoints).trim() === ''
+        ? undefined
+        : Number(maxPoints);
 
     if (!req.file) {
       return res.status(400).json({
@@ -410,8 +461,9 @@ router.post('/createCoursework/:courseId', requireJwt,upload, async (req: Reques
       requestBody: {
         title,
         description,
-        maxPoints,
+        maxPoints: Number.isFinite(normalizedMaxPoints) ? normalizedMaxPoints : undefined,
         dueDate: parsedDueDate,
+        dueTime: parsedDueTime,
         workType: 'ASSIGNMENT',
         materials: [
           {
@@ -438,7 +490,7 @@ router.post('/createCoursework/:courseId', requireJwt,upload, async (req: Reques
       googleId: user.googleId,
       courseWorkId: courseworkId,
       courseId: courseId,
-      maxScore: maxPoints || 0,
+      maxScore: Number.isFinite(normalizedMaxPoints) ? Number(normalizedMaxPoints) : 0,
       strictness: 'Medium',
       rubricContext: description || '',
     });

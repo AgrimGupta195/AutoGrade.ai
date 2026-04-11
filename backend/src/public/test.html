@@ -193,6 +193,36 @@
       </div>
 
       <div class="card">
+        <h2>Create Coursework</h2>
+        <p class="note">Uploads a local file to Drive and creates Classroom coursework via <code>/api/classroom/createCoursework/:courseId</code>.</p>
+        <div class="row">
+          <label for="cwTitle">Title</label>
+          <input id="cwTitle" type="text" placeholder="Quiz 1" />
+        </div>
+        <div class="row">
+          <label for="cwDescription">Description</label>
+          <textarea id="cwDescription" placeholder="Solve all questions."></textarea>
+        </div>
+        <div class="row">
+          <label for="cwMaxPoints">Max Points</label>
+          <input id="cwMaxPoints" type="number" value="10" min="0" />
+        </div>
+        <div class="row">
+          <label for="cwDueDate">Due Date (optional)</label>
+          <input id="cwDueDate" type="date" />
+        </div>
+        <div class="row">
+          <label for="cwDueTime">Due Time (optional)</label>
+          <input id="cwDueTime" type="time" />
+        </div>
+        <div class="row">
+          <label for="cwFile">Assignment File</label>
+          <input id="cwFile" type="file" />
+        </div>
+        <button id="createCourseworkBtn">Create Coursework</button>
+      </div>
+
+      <div class="card">
         <h2>Submissions + Grading</h2>
         <div class="row">
           <label for="driveId">Question Paper Drive ID (optional)</label>
@@ -366,6 +396,42 @@
         );
       }
 
+      async function createCoursework() {
+        const courseId = qs("courseId").value.trim();
+        const title = qs("cwTitle").value.trim();
+        const description = qs("cwDescription").value.trim();
+        const maxPoints = qs("cwMaxPoints").value;
+        const dueDate = qs("cwDueDate").value;
+        const dueTime = qs("cwDueTime").value;
+        const fileInput = qs("cwFile");
+
+        if (!courseId) {
+          throw new Error("Course ID is required.");
+        }
+        if (!title) {
+          throw new Error("Title is required.");
+        }
+        if (!fileInput.files || !fileInput.files[0]) {
+          throw new Error("Assignment file is required.");
+        }
+
+        const formData = new FormData();
+        formData.append("file", fileInput.files[0]);
+        formData.append("title", title);
+        if (description) formData.append("description", description);
+        if (maxPoints !== "") formData.append("maxPoints", String(maxPoints));
+        if (dueDate) formData.append("dueDate", dueDate);
+        if (dueTime) formData.append("dueTime", dueTime);
+
+        return apiFetch(
+          "/api/classroom/createCoursework/" + encodeURIComponent(courseId),
+          {
+            method: "POST",
+            body: formData,
+          }
+        );
+      }
+
       async function runPdfExtraction() {
         const fileInput = qs("extractFile");
 
@@ -416,6 +482,17 @@
           setStatus("Coursework fetched.", "ok");
         } catch (err) {
           setStatus(err.message || "Failed to fetch coursework", "err");
+        }
+      });
+
+      qs("createCourseworkBtn").addEventListener("click", async function () {
+        try {
+          setStatus("Creating coursework...", "");
+          const data = await createCoursework();
+          setOutput(data);
+          setStatus("Coursework created.", "ok");
+        } catch (err) {
+          setStatus(err.message || "Failed to create coursework", "err");
         }
       });
 
