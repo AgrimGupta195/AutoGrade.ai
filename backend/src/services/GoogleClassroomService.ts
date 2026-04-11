@@ -1,3 +1,4 @@
+import fs from 'fs';
 import { google } from 'googleapis';
 import type { User } from '../database/models/userModel';
 import { extractTextFromFilesOrUrl } from '../utils/extractText';
@@ -72,6 +73,68 @@ export async function downloadFromGoogleDrive(user: User, fileId: string): Promi
     throw new GoogleAuthError(
       500,
       `Failed to download file from Google Drive: ${(error as Error).message}`
+    );
+  }
+}
+
+/**
+ * Upload a local file to Google Drive using user's OAuth credentials.
+ * @param user User object with google tokens
+ * @param localFilePath Absolute local file path
+ * @param fileName Name to use in Google Drive
+ * @param mimeType Optional file mime type
+ * @param folderId Optional Google Drive folder ID where file should be uploaded
+ * @returns Uploaded file metadata
+ * @throws GoogleAuthError if upload fails
+ */
+export async function uploadLocalFileToGoogleDrive(
+  user: User,
+  localFilePath: string,
+  fileName: string,
+  mimeType?: string,
+  folderId?: string
+): Promise<{
+  fileId: string;
+  name: string;
+  mimeType?: string;
+  webViewLink?: string;
+  webContentLink?: string;
+}> {
+  const oauth2Client = getGoogleOAuth2Client(user);
+  const drive = google.drive({ version: 'v3', auth: oauth2Client });
+
+  try {
+    const response = await drive.files.create({
+      requestBody: {
+        name: fileName,
+        mimeType,
+        parents: folderId ? [folderId] : undefined,
+      },
+      media: {
+        mimeType: mimeType || 'application/octet-stream',
+        body: fs.createReadStream(localFilePath),
+      },
+      fields: 'id,name,mimeType,webViewLink,webContentLink',
+      supportsAllDrives: true,
+    });
+
+    const uploaded = response.data;
+
+    if (!uploaded.id || !uploaded.name) {
+      throw new Error('Google Drive API did not return uploaded file details.');
+    }
+
+    return {
+      fileId: uploaded.id,
+      name: uploaded.name,
+      mimeType: uploaded.mimeType || undefined,
+      webViewLink: uploaded.webViewLink || undefined,
+      webContentLink: uploaded.webContentLink || undefined,
+    };
+  } catch (error) {
+    throw new GoogleAuthError(
+      500,
+      `Failed to upload file to Google Drive: ${(error as Error).message}`
     );
   }
 }
