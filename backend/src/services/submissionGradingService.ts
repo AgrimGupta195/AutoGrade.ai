@@ -5,6 +5,7 @@ import courseWorkModel from '../database/models/courseWorkModel';
 import resultModel from '../database/models/resultModel';
 import { gradeResult } from '../gradingWorker/grading';
 import { GradingJobPayload } from '../queue/gradingQueue';
+import { calculateSpendWithProfit } from './billingService';
 
 export type GradingJobResult = {
   courseId: string;
@@ -14,6 +15,14 @@ export type GradingJobResult = {
   gradedSubmissions: number;
   gradedAttachments: number;
   failedAttachments: number;
+  spendEstimate: {
+    geminiInputTokens: number;
+    geminiOutputTokens: number;
+    ocrPages: number;
+    gcsStorageGb: number;
+    gcsEgressGb: number;
+    billing: ReturnType<typeof calculateSpendWithProfit>;
+  };
 };
 
 export async function processSubmissionGrading(
@@ -113,6 +122,11 @@ export async function processSubmissionGrading(
 
   let processed = 0;
   let failed = 0;
+  let totalGeminiInputTokens = 0;
+  let totalGeminiOutputTokens = 0;
+  let estimatedOcrPages = 0;
+  let estimatedGcsStorageGb = 0;
+  let estimatedGcsEgressGb = 0;
   if (onProgress) {
     await onProgress({ total, processed, failed });
   }
@@ -129,6 +143,48 @@ export async function processSubmissionGrading(
         continue;
       }
 
+      const submissionStudentId = submission.studentId || submission.userId;
+      if (!submissionStudentId) {
+        failed += 1;
+        if (onDebug) {
+          await onDebug('Attachment skipped: missing student identifier.', {
+            submissionId: submission?.id || null,
+            driveFileId,
+          });
+        }
+        processed += 1;
+        if (onProgress) {
+          await onProgress({ total, processed, failed });
+        }
+        continue;
+      }
+
+      const existing = await resultModel.findOne({
+        googleId: user.googleId,
+        courseWorkId,
+        studentId: submissionStudentId,
+        $or: [
+          { driveFileId },
+          { driveFileId: { $exists: false } },
+          { driveFileId: null },
+        ],
+      }).lean();
+
+      if (existing?.status === 'completed') {
+        if (onDebug) {
+          await onDebug('Skipping already graded attachment.', {
+            submissionId: submission?.id || null,
+            studentId: submissionStudentId,
+            driveFileId,
+          });
+        }
+        processed += 1;
+        if (onProgress) {
+          await onProgress({ total, processed, failed });
+        }
+        continue;
+      }
+
       try {
         if (onDebug) {
           await onDebug('Processing attachment.', {
@@ -137,10 +193,11 @@ export async function processSubmissionGrading(
           });
         }
         const studentAnswerFile = await downloadFromGoogleDriveUploadToGCSAndExtractText(user, driveFileId);
-        const submissionStudentId = submission.studentId || submission.userId;
-        if (!submissionStudentId) {
-          throw new Error('Missing student identifier on submission (expected studentId or userId).');
-        }
+        estimatedOcrPages += 1;
+        const estimatedBytes = Buffer.byteLength(studentAnswerFile.text || '', 'utf8');
+        const estimatedGb = estimatedBytes / (1024 * 1024 * 1024);
+        estimatedGcsStorageGb += estimatedGb;
+        estimatedGcsEgressGb += estimatedGb;
 
         const grade = await gradeResult({
           maxScore: Number(course.maxScore),
@@ -151,6 +208,11 @@ export async function processSubmissionGrading(
           studentAnswer: studentAnswerFile.text,
           feedback: '',
         });
+
+        if (grade.usage) {
+          totalGeminiInputTokens += grade.usage.inputTokens;
+          totalGeminiOutputTokens += grade.usage.outputTokens;
+        }
 
         // Fetch student profile from Google Classroom
         let studentName = 'Unknown';
@@ -165,16 +227,13 @@ export async function processSubmissionGrading(
           console.warn(`Failed to fetch profile for student ${submissionStudentId}:`, profileError);
         }
 
-        const existing = await resultModel.findOne({
-          studentId: submissionStudentId,
-          courseWorkId,
-        });
-
         if (existing) {
           await resultModel.updateOne(
-            { studentId: submissionStudentId, courseWorkId },
+            { _id: existing._id },
             {
               $set: {
+                googleId: user.googleId,
+                driveFileId,
                 grade: grade.grade,
                 remark: grade.remark,
                 score: grade.score,
@@ -187,6 +246,8 @@ export async function processSubmissionGrading(
           );
         } else {
           await resultModel.create({
+            googleId: user.googleId,
+            driveFileId,
             studentId: submissionStudentId,
             courseWorkId,
             grade: grade.grade,
@@ -221,8 +282,18 @@ export async function processSubmissionGrading(
       gradedSubmissions: studentSubmissions.length,
       gradedAttachments: processed,
       failedAttachments: failed,
+      totalGeminiInputTokens,
+      totalGeminiOutputTokens,
     });
   }
+
+  const spendBilling = calculateSpendWithProfit({
+    geminiInputTokens: totalGeminiInputTokens,
+    geminiOutputTokens: totalGeminiOutputTokens,
+    ocrPages: estimatedOcrPages,
+    gcsStorageGb: estimatedGcsStorageGb,
+    gcsEgressGb: estimatedGcsEgressGb,
+  });
 
   return {
     courseId,
@@ -232,5 +303,13 @@ export async function processSubmissionGrading(
     gradedSubmissions: studentSubmissions.length,
     gradedAttachments: processed,
     failedAttachments: failed,
+    spendEstimate: {
+      geminiInputTokens: totalGeminiInputTokens,
+      geminiOutputTokens: totalGeminiOutputTokens,
+      ocrPages: estimatedOcrPages,
+      gcsStorageGb: estimatedGcsStorageGb,
+      gcsEgressGb: estimatedGcsEgressGb,
+      billing: spendBilling,
+    },
   };
 }

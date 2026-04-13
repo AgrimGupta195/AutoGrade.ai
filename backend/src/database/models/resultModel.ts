@@ -2,6 +2,8 @@ import mongoose ,{ Schema, Document } from 'mongoose';
 
 export interface Result extends Document {
     id: string;
+    googleId?: string;
+    driveFileId?: string;
     courseWorkId: string;
     score: number;
     studentId: string;
@@ -16,6 +18,8 @@ export interface Result extends Document {
 }
 
 const resultSchema = new Schema<Result>({
+    googleId: { type: String, index: true },
+    driveFileId: { type: String, index: true },
     courseWorkId: { ref:'CourseWork',type: String, required: true },
     score: { type: Number, required: true },
     studentId: { type: String, required: true },

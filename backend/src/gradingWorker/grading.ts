@@ -8,6 +8,12 @@ interface GradeResult {
   grade: 'A' | 'B' | 'C' | 'D' | 'F';
   feedback: string;
   remark:'Excellent' | 'Good' | 'Fair' | 'Poor' | 'Very Poor';
+  usage?: {
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+  };
 }
 
 interface GradeInput {
@@ -74,6 +80,34 @@ function parseGradeResult(raw: string, maxScore: number): GradeResult {
     grade,
     feedback,
     remark,
+  };
+}
+
+function parseUsageMetadata(response: any, model: string): GradeResult['usage'] {
+  const usageMetadata = response?.usageMetadata || {};
+
+  const inputTokens = Number(
+    usageMetadata.promptTokenCount ??
+      usageMetadata.inputTokenCount ??
+      0
+  );
+
+  const outputTokens = Number(
+    usageMetadata.candidatesTokenCount ??
+      usageMetadata.outputTokenCount ??
+      0
+  );
+
+  const totalTokens = Number(
+    usageMetadata.totalTokenCount ??
+      inputTokens + outputTokens
+  );
+
+  return {
+    model,
+    inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
+    outputTokens: Number.isFinite(outputTokens) ? outputTokens : 0,
+    totalTokens: Number.isFinite(totalTokens) ? totalTokens : 0,
   };
 }
 
@@ -186,10 +220,11 @@ Return ONLY a valid JSON object. No explanation, no markdown, no extra text befo
   "remark": "<One short motivational or advisory line for the student (e.g., 'Good effort, review XYZ topic' or 'Excellent answer!')>"
 }`;
 
+  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
   let response: any;
   try {
     response = await ai.models.generateContent({
-      model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+      model,
       contents: [{ text: prompt }],
     });
   } catch (error) {
@@ -220,7 +255,10 @@ Return ONLY a valid JSON object. No explanation, no markdown, no extra text befo
   }
 
   const result = parseGradeResult(content, maxScore);
-  return result;
+  return {
+    ...result,
+    usage: parseUsageMetadata(response, model),
+  };
 }
 
 
