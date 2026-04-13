@@ -1,0 +1,309 @@
+import { Request, Response, Router } from 'express';
+import crypto from 'crypto';
+import requireJwt from '../middlewares/requireJwt';
+import type { User } from '../database/models/userModel';
+import paymentOrderModel from '../database/models/paymentOrderModel';
+import paymentWebhookEventModel from '../database/models/paymentWebhookEventModel';
+import { calculateSpendWithProfit, inrToPaise } from '../services/billingService';
+import {
+  normalizeIdempotencyKey,
+  resolveWebhookEventId,
+  shouldIgnoreDuplicateCapture,
+  shouldIgnoreDuplicateWebhookEvent,
+} from '../services/paymentIdempotencyService';
+import { createRazorpayOrder, verifyRazorpayWebhookSignature } from '../services/razorpayService';
+import { emitAlert, logEvent } from '../utils/observability';
+
+const router = Router();
+
+function parseNumeric(value: unknown, fallback = 0): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function parseOptionalNumeric(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') {
+    return undefined;
+  }
+
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+router.post('/estimate', requireJwt, async (req: Request, res: Response) => {
+  try {
+    const {
+      geminiInputTokens,
+      geminiOutputTokens,
+      ocrPages,
+      gcsStorageGb,
+      gcsEgressGb,
+      profitMarginPercent,
+    } = req.body as Record<string, unknown>;
+
+    const breakdown = calculateSpendWithProfit({
+      geminiInputTokens: parseNumeric(geminiInputTokens),
+      geminiOutputTokens: parseNumeric(geminiOutputTokens),
+      ocrPages: parseNumeric(ocrPages),
+      gcsStorageGb: parseNumeric(gcsStorageGb),
+      gcsEgressGb: parseNumeric(gcsEgressGb),
+      profitMarginPercent: parseOptionalNumeric(profitMarginPercent),
+    });
+
+    return res.status(200).json({
+      message: 'Spend estimate calculated successfully.',
+      breakdown,
+      razorpayAmountPaise: inrToPaise(breakdown.finalChargeInr),
+    });
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    logEvent('error', 'Failed to estimate spend.', undefined, error);
+    return res.status(500).json({
+      message: 'Failed to estimate spend.',
+      error: errorMessage,
+    });
+  }
+});
+
+router.post('/razorpay/order', requireJwt, async (req: Request, res: Response) => {
+  try {
+    const user = req.user as User;
+    const idempotencyKey = normalizeIdempotencyKey(req.header('x-idempotency-key'));
+
+    if (idempotencyKey) {
+      const existing = await paymentOrderModel.findOne({
+        userId: String(user.id),
+        idempotencyKey,
+      }).lean();
+
+      if (existing) {
+        logEvent('info', 'Returning existing payment order for idempotency key.', {
+          userId: String(user.id),
+          idempotencyKey,
+          razorpayOrderId: existing.razorpayOrderId,
+          status: existing.status,
+        });
+
+        return res.status(200).json({
+          message: 'Existing Razorpay order returned for idempotency key.',
+          keyId: process.env.RAZORPAY_KEY_ID,
+          order: {
+            orderId: existing.razorpayOrderId,
+            amountPaise: existing.amountPaise,
+            currency: existing.currency,
+            receipt: existing.receipt,
+            status: existing.status,
+          },
+          localOrderId: existing._id,
+          breakdown: existing.spendBreakdown,
+          idempotent: true,
+        });
+      }
+    }
+    const {
+      geminiInputTokens,
+      geminiOutputTokens,
+      ocrPages,
+      gcsStorageGb,
+      gcsEgressGb,
+      profitMarginPercent,
+    } = req.body as Record<string, unknown>;
+
+    const safeProfitMargin = parseNumeric(profitMarginPercent, Number(process.env.BILLING_PROFIT_MARGIN_PERCENT || 40));
+
+    const breakdown = calculateSpendWithProfit({
+      geminiInputTokens: parseNumeric(geminiInputTokens),
+      geminiOutputTokens: parseNumeric(geminiOutputTokens),
+      ocrPages: parseNumeric(ocrPages),
+      gcsStorageGb: parseNumeric(gcsStorageGb),
+      gcsEgressGb: parseNumeric(gcsEgressGb),
+      profitMarginPercent: safeProfitMargin,
+    });
+
+    const amountPaise = inrToPaise(breakdown.finalChargeInr);
+    const receipt = `ag_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const razorpayOrder = await createRazorpayOrder({
+      amountPaise,
+      currency: 'INR',
+      receipt,
+      notes: {
+        userId: String(user.id),
+        email: user.email,
+      },
+    });
+
+    const paymentOrder = await paymentOrderModel.create({
+      userId: String(user.id),
+      idempotencyKey,
+      razorpayOrderId: razorpayOrder.id,
+      receipt,
+      amountPaise,
+      amountInr: breakdown.finalChargeInr,
+      currency: 'INR',
+      status: 'created',
+      spendInput: {
+        geminiInputTokens: parseNumeric(geminiInputTokens),
+        geminiOutputTokens: parseNumeric(geminiOutputTokens),
+        ocrPages: parseNumeric(ocrPages),
+        gcsStorageGb: parseNumeric(gcsStorageGb),
+        gcsEgressGb: parseNumeric(gcsEgressGb),
+        profitMarginPercent: safeProfitMargin,
+      },
+      spendBreakdown: {
+        geminiInputCostInr: breakdown.geminiInputCostInr,
+        geminiOutputCostInr: breakdown.geminiOutputCostInr,
+        geminiTotalCostInr: breakdown.geminiTotalCostInr,
+        ocrCostInr: breakdown.ocrCostInr,
+        gcsStorageCostInr: breakdown.gcsStorageCostInr,
+        gcsEgressCostInr: breakdown.gcsEgressCostInr,
+        infraCostInr: breakdown.infraCostInr,
+        baseCostInr: breakdown.baseCostInr,
+        profitInr: breakdown.profitInr,
+        finalChargeInr: breakdown.finalChargeInr,
+      },
+    });
+
+    return res.status(201).json({
+      message: 'Razorpay order created.',
+      keyId: process.env.RAZORPAY_KEY_ID,
+      order: {
+        orderId: razorpayOrder.id,
+        amountPaise: razorpayOrder.amount,
+        currency: razorpayOrder.currency,
+        receipt: razorpayOrder.receipt,
+        status: razorpayOrder.status,
+      },
+      localOrderId: paymentOrder.id,
+      breakdown,
+      idempotent: false,
+    });
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    logEvent('error', 'Failed to create Razorpay order.', undefined, error);
+    await emitAlert('Razorpay Order Creation Failed', {
+      error: errorMessage,
+    });
+    return res.status(500).json({
+      message: 'Failed to create Razorpay order.',
+      error: errorMessage,
+    });
+  }
+});
+
+router.post('/razorpay/webhook', async (req: Request, res: Response) => {
+  try {
+    const signature = req.header('x-razorpay-signature');
+    if (!signature) {
+      return res.status(400).json({ message: 'Missing x-razorpay-signature header.' });
+    }
+
+    const eventId = resolveWebhookEventId(req.header('x-razorpay-event-id'));
+
+    const duplicateEvent = await paymentWebhookEventModel.findOne({ eventId }).lean();
+    if (shouldIgnoreDuplicateWebhookEvent(duplicateEvent)) {
+      logEvent('warn', 'Duplicate Razorpay webhook event ignored.', {
+        eventId,
+        eventType: duplicateEvent?.eventType || 'unknown',
+      });
+      return res.status(200).json({ message: 'Duplicate webhook ignored.' });
+    }
+
+    const rawBody = Buffer.isBuffer(req.body)
+      ? req.body
+      : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}));
+    const isValid = verifyRazorpayWebhookSignature(rawBody, signature);
+    if (!isValid) {
+      logEvent('warn', 'Razorpay webhook signature verification failed.', { eventId });
+      return res.status(401).json({ message: 'Invalid Razorpay webhook signature.' });
+    }
+
+    const payload = JSON.parse(rawBody.toString('utf8')) as any;
+    const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex');
+    const event = payload?.event as string | undefined;
+    const orderId = payload?.payload?.payment?.entity?.order_id as string | undefined;
+    const paymentId = payload?.payload?.payment?.entity?.id as string | undefined;
+
+    if (!orderId) {
+      return res.status(200).json({ message: 'Webhook received without order_id, ignored.' });
+    }
+
+    if (event === 'payment.captured') {
+      const existingOrder = await paymentOrderModel.findOne({ razorpayOrderId: orderId }).lean();
+      if (shouldIgnoreDuplicateCapture(event, existingOrder?.status as any)) {
+        await paymentWebhookEventModel.create({
+          eventId,
+          signature,
+          eventType: event,
+          razorpayOrderId: orderId,
+          razorpayPaymentId: paymentId,
+          payloadHash,
+          processedAt: new Date(),
+          status: 'ignored',
+        });
+        return res.status(200).json({ message: 'Order already paid. Duplicate capture ignored.' });
+      }
+
+      await paymentOrderModel.updateOne(
+        { razorpayOrderId: orderId },
+        {
+          $set: {
+            status: 'paid',
+            paymentId: paymentId || undefined,
+            lastWebhookEventId: eventId,
+            paidAt: new Date(),
+          },
+        }
+      );
+    } else if (event === 'payment.failed') {
+      await paymentOrderModel.updateOne(
+        { razorpayOrderId: orderId },
+        {
+          $set: {
+            status: 'failed',
+            paymentId: paymentId || undefined,
+            lastWebhookEventId: eventId,
+          },
+        }
+      );
+
+      await emitAlert('Razorpay Payment Failed', {
+        orderId,
+        paymentId,
+        eventId,
+      });
+    }
+
+    await paymentWebhookEventModel.create({
+      eventId,
+      signature,
+      eventType: event || 'unknown',
+      razorpayOrderId: orderId,
+      razorpayPaymentId: paymentId,
+      payloadHash,
+      processedAt: new Date(),
+      status: 'processed',
+    });
+
+    logEvent('info', 'Razorpay webhook processed.', {
+      eventId,
+      event,
+      orderId,
+      paymentId,
+    });
+
+    return res.status(200).json({ message: 'Webhook processed.' });
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    logEvent('error', 'Failed to process Razorpay webhook.', undefined, error);
+    await emitAlert('Razorpay Webhook Processing Failed', {
+      error: errorMessage,
+    });
+    return res.status(500).json({
+      message: 'Failed to process Razorpay webhook.',
+      error: errorMessage,
+    });
+  }
+});
+
+export default router;

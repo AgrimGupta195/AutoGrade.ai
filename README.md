@@ -106,13 +106,29 @@ Form fields:
 - `strictness` (`Easy` | `Medium` | `Hard`)
 - `maxScore`
 - `file` optional reference material
-Response: queued job metadata including `jobId`.
+Response: queued job metadata including `jobId`, `requestId`, `statusEndpoint`.
+
+Quota + Resume Notes:
+- Free tier is enforced per account (default: `FREE_COPIES_PER_ACCOUNT=5`).
+- If free quota is exhausted, API returns `402` and asks user to purchase credits.
+- Recheck is resume-safe: already graded attachments are skipped; only pending attachments are processed.
+- Response includes free quota details: `freeCopiesLimit`, `usedFreeCopies`, `remainingFreeCopies`, `consumedFreeCopies`.
+- If no pending attachments are found, API returns `400`.
 
 6. `GET /api/classroom/coursework/:courseId/:courseWorkId/submissions/jobs/:jobId`
 Purpose: Poll background grading job status and result.
+Response fields include:
+- `state`, `progress`, `attemptsMade`
+- `result`, `error`
+- `requestId`, `createdAt`, `processedAt`, `finishedAt`
 
 7. `GET /api/classroom/dashboard/:courseId/:courseWorkId`
 Purpose: Fetch saved grading results for dashboard use.
+Response includes:
+- `results` saved grading rows
+- `summary` with progress counters:
+	- `totalStudents`, `completedStudents`, `remainingStudents`
+	- `totalCopies`, `completedCopies`, `failedCopies`, `remainingCopies`
 
 8. `PATCH /api/classroom/coursework/:courseId/:courseWorkId/submissions/marks`
 Purpose: Sync stored scores back to Google Classroom student submissions.
@@ -141,6 +157,37 @@ Form fields:
 - `fileName` optional
 - `folderId` optional
 
+### Payment Routes
+
+1. `POST /api/payments/estimate` (Protected)
+Purpose: Estimate billing from Gemini tokens + OCR pages + GCS storage/egress + profit margin.
+Body fields:
+- `geminiInputTokens`
+- `geminiOutputTokens`
+- `ocrPages`
+- `gcsStorageGb`
+- `gcsEgressGb`
+- `profitMarginPercent` optional
+
+2. `POST /api/payments/razorpay/order` (Protected)
+Purpose: Create Razorpay order from spend estimate.
+Body fields: same as `/estimate`.
+Optional header:
+- `x-idempotency-key` (recommended) to safely retry without creating duplicate orders.
+Behavior:
+- If the same `x-idempotency-key` is reused for the same user, API returns the existing order instead of creating a new one.
+
+3. `POST /api/payments/razorpay/webhook` (Public, Razorpay only)
+Purpose: Process payment success/failure events from Razorpay.
+Security:
+- Verifies `x-razorpay-signature`.
+- Deduplicates events using `x-razorpay-event-id` (replay protection).
+- Ignores duplicate `payment.captured` for already-paid orders.
+
+Observability:
+- Structured payment logs are emitted for order creation/webhook success/failure.
+- Optional alerting via `ALERT_WEBHOOK_URL`.
+
 ## Production Readiness Notes
 
 ### Critical Fixes Applied
@@ -149,9 +196,11 @@ Form fields:
 
 ### Recommended Before Production
 1. **Gate Test-Only Drive Endpoints**: Routes `/api/drive/download/:fileId`, `/api/drive/process/:fileId`, `/api/drive/gcs/test`, `/api/drive/extract/local` are test utilities. Either remove them or gate behind `NODE_ENV !== 'production'` check.
-2. **Add Security Middleware**: Install and apply `helmet` for security headers, `express-rate-limit` for rate limiting on auth/upload/Drive routes.
-3. **Review Auto-Signup**: The `/api/auth/login` endpoint auto-creates users if not found. Ensure this matches your intended onboarding flow.
-4. **Remove or Gate Sensitive Logs**: `console.log` statements in grading and worker routes should use structured logging (Winston/Pino) with log level controls in production.
+2. **Security Middleware Added**: `helmet` and `express-rate-limit` are now applied across auth/payment/grading routes. Tune limits per traffic profile.
+3. **Payment Replay + Idempotency Added**: webhook replay protection and duplicate capture handling are implemented; clients should send `x-idempotency-key` for order creation retries.
+4. **Review Auto-Signup**: The `/api/auth/login` endpoint auto-creates users if not found. Ensure this matches your intended onboarding flow.
+5. **Observability Alerts**: set `ALERT_WEBHOOK_URL` to receive payment failure/webhook processing failure alerts.
+6. **Resume Behavior**: grading resumes only when user triggers submissions endpoint again; auto-resume on payment capture is not enabled yet.
 
 ## Quick Frontend Usage Pattern
 

@@ -2,6 +2,8 @@ import dotenv from 'dotenv';
 // Load environment variables FIRST, before any other imports
 dotenv.config();
 import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 
 import express, { Request, Response } from 'express';
 import path from 'path';
@@ -11,11 +13,13 @@ import authRoute from './routes/authRoute';  // our authRoute
 import userRoute from './routes/userRoute';  // our userRoute
 import driveRoute from './routes/driveRoute';
 import classroomRoute from './routes/classroomRoute';
+import paymentRoute from './routes/paymentRoute';
 import { startGradingWorker } from './workers/gradingWorker';
 // import aiWorkerRoute from './routes/aiWorkerRoute';
 import connectDB from './database/db';
 
 const app = express();
+app.set('trust proxy', 1);
 
 const allowedOrigins = [process.env.FE_BASE_URL, 'http://localhost:3001'].filter(
   (origin): origin is string => Boolean(origin)
@@ -44,20 +48,57 @@ app.use(cors({
     allowedHeaders: ['Content-Type', 'Authorization'],
     credentials: true
 }))
+
+app.use(
+  helmet({
+    crossOriginResourcePolicy: false,
+  })
+);
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many auth requests, try again later.' },
+});
+
+const paymentLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 80,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many payment requests, try again later.' },
+});
+
+const gradingLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many grading requests, try again later.' },
+});
+
+// Razorpay webhook signature verification requires raw request body.
+app.use('/api/payments/razorpay/webhook', express.raw({ type: 'application/json' }));
+
 // middleware to parse json bodies
 app.use(json({ limit: '50mb' }));
 
 // authRoute
-app.use('/api/auth', authRoute);
+app.use('/api/auth', authLimiter, authRoute);
 
 // userRoute
 app.use('/api/user', userRoute);
 
 // driveRoute (test-only)
-app.use('/api/drive', driveRoute);
+app.use('/api/drive', gradingLimiter, driveRoute);
 
 // classroomRoute
-app.use('/api/classroom', classroomRoute);
+app.use('/api/classroom', gradingLimiter, classroomRoute);
+
+// paymentRoute
+app.use('/api/payments', paymentLimiter, paymentRoute);
 
 // // aiWorkerRoute
 // app.use('/api/ai-worker', aiWorkerRoute);

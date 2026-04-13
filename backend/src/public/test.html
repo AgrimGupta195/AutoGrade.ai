@@ -261,6 +261,37 @@
         </div>
         <button id="extractBtn">Extract Text</button>
       </div>
+
+      <div class="card">
+        <h2>Payments (Razorpay)</h2>
+        <p class="note">Estimate charge from Gemini + OCR + GCS spend and create Razorpay order.</p>
+        <div class="row">
+          <label for="payInputTokens">Gemini Input Tokens</label>
+          <input id="payInputTokens" type="number" value="12000" min="0" />
+        </div>
+        <div class="row">
+          <label for="payOutputTokens">Gemini Output Tokens</label>
+          <input id="payOutputTokens" type="number" value="1800" min="0" />
+        </div>
+        <div class="row">
+          <label for="payOcrPages">OCR Pages</label>
+          <input id="payOcrPages" type="number" value="3" min="0" />
+        </div>
+        <div class="row">
+          <label for="payStorageGb">GCS Storage (GB)</label>
+          <input id="payStorageGb" type="number" value="0.01" step="0.001" min="0" />
+        </div>
+        <div class="row">
+          <label for="payEgressGb">GCS Egress (GB)</label>
+          <input id="payEgressGb" type="number" value="0.01" step="0.001" min="0" />
+        </div>
+        <div class="row">
+          <label for="payProfitMargin">Profit Margin %</label>
+          <input id="payProfitMargin" type="number" value="40" min="0" />
+        </div>
+        <button id="estimateSpendBtn">Estimate Spend</button>
+        <button id="createOrderBtn">Create Razorpay Order</button>
+      </div>
     </div>
 
     <div class="card" style="margin-top:14px;">
@@ -449,6 +480,88 @@
         });
       }
 
+      function getPaymentPayload() {
+        return {
+          geminiInputTokens: Number(qs("payInputTokens").value || 0),
+          geminiOutputTokens: Number(qs("payOutputTokens").value || 0),
+          ocrPages: Number(qs("payOcrPages").value || 0),
+          gcsStorageGb: Number(qs("payStorageGb").value || 0),
+          gcsEgressGb: Number(qs("payEgressGb").value || 0),
+          profitMarginPercent: Number(qs("payProfitMargin").value || 0),
+        };
+      }
+
+      async function estimateSpend() {
+        return apiFetch("/api/payments/estimate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(getPaymentPayload()),
+        });
+      }
+
+      async function createRazorpayOrder() {
+        return apiFetch("/api/payments/razorpay/order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(getPaymentPayload()),
+        });
+      }
+
+      function openRazorpayCheckout(orderResponse) {
+        if (typeof window.Razorpay !== "function") {
+          throw new Error("Razorpay SDK not loaded. Check internet connectivity and script loading.");
+        }
+
+        const key = orderResponse && orderResponse.keyId;
+        const order = orderResponse && orderResponse.order;
+
+        if (!key || !order || !order.orderId) {
+          throw new Error("Invalid Razorpay order response. Missing keyId or orderId.");
+        }
+
+        const options = {
+          key: key,
+          amount: order.amountPaise,
+          currency: order.currency || "INR",
+          name: "AutoGrade.ai",
+          description: "Usage-based grading payment",
+          order_id: order.orderId,
+          prefill: {
+            email: qs("email").value.trim() || undefined,
+            name: qs("fullName").value.trim() || undefined,
+          },
+          theme: {
+            color: "#0b63f6",
+          },
+          handler: function (response) {
+            setOutput({
+              message: "Payment successful.",
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_signature: response.razorpay_signature,
+              serverOrder: orderResponse,
+            });
+            setStatus("Payment completed. Webhook will mark order paid on server.", "ok");
+          },
+          modal: {
+            ondismiss: function () {
+              setStatus("Payment popup closed.", "err");
+            },
+          },
+        };
+
+        const razorpay = new window.Razorpay(options);
+        razorpay.on("payment.failed", function (response) {
+          setOutput({
+            message: "Payment failed.",
+            error: response.error,
+            serverOrder: orderResponse,
+          });
+          setStatus("Payment failed.", "err");
+        });
+        razorpay.open();
+      }
+
       async function syncMarks() {
         const courseId = qs("courseId").value.trim();
         const courseWorkId = qs("courseWorkId").value.trim();
@@ -546,6 +659,29 @@
         }
       });
 
+      qs("estimateSpendBtn").addEventListener("click", async function () {
+        try {
+          setStatus("Estimating spend...", "");
+          const data = await estimateSpend();
+          setOutput(data);
+          setStatus("Spend estimated.", "ok");
+        } catch (err) {
+          setStatus(err.message || "Failed to estimate spend", "err");
+        }
+      });
+
+      qs("createOrderBtn").addEventListener("click", async function () {
+        try {
+          setStatus("Creating Razorpay order...", "");
+          const data = await createRazorpayOrder();
+          setOutput(data);
+          setStatus("Razorpay order created. Opening checkout...", "");
+          openRazorpayCheckout(data);
+        } catch (err) {
+          setStatus(err.message || "Failed to create Razorpay order", "err");
+        }
+      });
+
       const params = new URLSearchParams(window.location.search);
       const tokenFromQuery = params.get("accessToken");
       if (tokenFromQuery) {
@@ -558,5 +694,6 @@
       }
     })();
   </script>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 </body>
 </html>

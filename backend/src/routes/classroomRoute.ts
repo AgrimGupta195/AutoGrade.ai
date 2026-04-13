@@ -11,6 +11,11 @@ import courseWorkModel from '../database/models/courseWorkModel';
 
 const router = Router();
 
+type CourseAttachmentRow = {
+  studentId: string;
+  driveFileId: string;
+};
+
 function toIsoOrNull(value: unknown): string | null {
   if (value === null || value === undefined) {
     return null;
@@ -80,6 +85,94 @@ function toGoogleClassroomDueTime(
     seconds: 0,
     nanos: 0,
   };
+}
+
+async function countPendingCopiesForCoursework(user: User, courseId: string, courseWorkId: string): Promise<number> {
+  const attachmentRows = await fetchCourseworkAttachmentRows(user, courseId, courseWorkId);
+
+  const completedResults = await resultModel.find(
+    {
+      googleId: user.googleId,
+      courseWorkId,
+      status: 'completed',
+    },
+    {
+      studentId: 1,
+      driveFileId: 1,
+    }
+  ).lean();
+
+  const completedAttachmentKeys = new Set(
+    completedResults
+      .filter((item) => item.studentId && item.driveFileId)
+      .map((item) => `${String(item.studentId)}::${String(item.driveFileId)}`)
+  );
+  const legacyCompletedStudents = new Set(
+    completedResults
+      .filter((item) => item.studentId && !item.driveFileId)
+      .map((item) => String(item.studentId))
+  );
+
+  const classroom = getClassroomClient(user);
+  let pendingCopies = 0;
+
+  for (const row of attachmentRows) {
+    const key = `${row.studentId}::${row.driveFileId}`;
+    if (completedAttachmentKeys.has(key)) {
+      continue;
+    }
+
+    if (legacyCompletedStudents.has(row.studentId)) {
+      continue;
+    }
+
+    pendingCopies += 1;
+  }
+
+  return pendingCopies;
+}
+
+async function fetchCourseworkAttachmentRows(user: User, courseId: string, courseWorkId: string): Promise<CourseAttachmentRow[]> {
+  const classroom = getClassroomClient(user);
+  const queryParams: any = {
+    courseId,
+    courseWorkId,
+    pageSize: 50,
+  };
+
+  let pageToken: string | undefined;
+  const rows: CourseAttachmentRow[] = [];
+
+  do {
+    queryParams.pageToken = pageToken;
+    const response = await classroom.courses.courseWork.studentSubmissions.list(queryParams as any);
+    const submissions = ((response as any).data.studentSubmissions || []) as any[];
+
+    for (const submission of submissions) {
+      const submissionStudentId = submission?.studentId || submission?.userId;
+      if (!submissionStudentId) {
+        continue;
+      }
+
+      const attachments = submission?.assignmentSubmission?.attachments || [];
+
+      for (const attachment of attachments) {
+        const driveFileId = attachment?.driveFile?.id;
+        if (!driveFileId) {
+          continue;
+        }
+
+        rows.push({
+          studentId: String(submissionStudentId),
+          driveFileId: String(driveFileId),
+        });
+      }
+    }
+
+    pageToken = (response as any).data.nextPageToken || undefined;
+  } while (pageToken);
+
+  return rows;
 }
 
 router.get('/courses', requireJwt, async (req: Request, res: Response) => {
@@ -286,6 +379,7 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
   try {
     const user = req.user as User;
     const requestId = `grade-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const freeCopiesLimit = Number(process.env.FREE_COPIES_PER_ACCOUNT || 5);
     const { driveId, rubricContext, strictness, maxScore } = req.body as {
       driveId?: string;
       rubricContext?: string;
@@ -296,6 +390,41 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
     const courseWorkId = req.params.courseWorkId;
     const safeCourseId = String(courseId);
     const safeCourseWorkId = String(courseWorkId);
+
+    const usedFreeCopies = await resultModel.countDocuments({
+      googleId: user.googleId,
+      status: 'completed',
+    });
+    const remainingFreeCopies = Math.max(0, freeCopiesLimit - usedFreeCopies);
+
+    if (remainingFreeCopies <= 0) {
+      return res.status(402).json({
+        message: 'Free quota exhausted. Please purchase credits to continue grading.',
+        freeCopiesLimit,
+        usedFreeCopies,
+        remainingFreeCopies,
+      });
+    }
+
+    const requestedCopies = await countPendingCopiesForCoursework(user, safeCourseId, safeCourseWorkId);
+    if (requestedCopies === 0) {
+      return res.status(400).json({
+        message: 'No student submission attachments found to grade.',
+        freeCopiesLimit,
+        usedFreeCopies,
+        remainingFreeCopies,
+      });
+    }
+
+    if (requestedCopies > remainingFreeCopies) {
+      return res.status(402).json({
+        message: 'Requested copies exceed remaining free quota. Please purchase credits.',
+        freeCopiesLimit,
+        usedFreeCopies,
+        remainingFreeCopies,
+        requestedCopies,
+      });
+    }
 
     const createdAtIso = toIsoOrNull(user.createdAt) || new Date().toISOString();
     const updatedAtIso = toIsoOrNull(user.updatedAt) || createdAtIso;
@@ -353,6 +482,10 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
       requestId,
       jobId: job.id,
       status: 'queued',
+      freeCopiesLimit,
+      usedFreeCopies,
+      remainingFreeCopies: Math.max(0, remainingFreeCopies - requestedCopies),
+      consumedFreeCopies: requestedCopies,
       statusEndpoint: `/api/classroom/coursework/${safeCourseId}/${safeCourseWorkId}/submissions/jobs/${job.id}`,
     });
   } catch (error) {
@@ -423,15 +556,61 @@ router.get('/coursework/:courseId/:courseWorkId/submissions/jobs/:jobId', requir
 
 router.get('/dashboard/:courseId/:courseWorkId',requireJwt, async (req: Request, res: Response) => {
   try {
+    const user = req.user as User;
     const courseId = String(req.params.courseId);
     const courseWorkId = String(req.params.courseWorkId);
 
     // Fetch all grading results for this coursework (student info already stored in DB)
-    const results = await resultModel.find({ courseWorkId });
+    const results = await resultModel.find({
+      courseWorkId,
+      googleId: user.googleId,
+    });
+
+    const attachmentRows = await fetchCourseworkAttachmentRows(user, courseId, courseWorkId);
+    const totalCopies = attachmentRows.length;
+    const totalStudents = new Set(attachmentRows.map((row) => row.studentId)).size;
+
+    const completedResults = results.filter((item) => item.status === 'completed');
+    const failedResults = results.filter((item) => item.status === 'failed');
+
+    const completedAttachmentKeys = new Set(
+      completedResults
+        .filter((item) => item.studentId && (item as any).driveFileId)
+        .map((item) => `${String(item.studentId)}::${String((item as any).driveFileId)}`)
+    );
+
+    const legacyCompletedStudents = new Set(
+      completedResults
+        .filter((item) => item.studentId && !(item as any).driveFileId)
+        .map((item) => String(item.studentId))
+    );
+
+    let completedCopies = 0;
+    let remainingCopies = 0;
+    const completedStudentIds = new Set<string>();
+
+    for (const row of attachmentRows) {
+      const key = `${row.studentId}::${row.driveFileId}`;
+      if (completedAttachmentKeys.has(key) || legacyCompletedStudents.has(row.studentId)) {
+        completedCopies += 1;
+        completedStudentIds.add(row.studentId);
+      } else {
+        remainingCopies += 1;
+      }
+    }
 
     return res.status(200).json({
       courseId,
       courseWorkId,
+      summary: {
+        totalStudents,
+        completedStudents: completedStudentIds.size,
+        remainingStudents: Math.max(0, totalStudents - completedStudentIds.size),
+        totalCopies,
+        completedCopies,
+        failedCopies: failedResults.length,
+        remainingCopies,
+      },
       results,
     });
   } catch (error) {
