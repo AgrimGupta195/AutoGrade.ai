@@ -3,6 +3,7 @@ export interface PaymentOrder extends Document {
   id: string;
   userId: string;
   idempotencyKey?: string;
+  orderType: 'usage' | 'wallet_recharge';
   razorpayOrderId: string;
   receipt: string;
   amountPaise: number;
@@ -40,6 +41,7 @@ const paymentOrderSchema = new Schema<PaymentOrder>(
   {
     userId: { type: String, required: true, index: true },
     idempotencyKey: { type: String, index: true },
+    orderType: { type: String, required: true, enum: ['usage', 'wallet_recharge'], default: 'usage' },
     razorpayOrderId: { type: String, required: true, unique: true, index: true },
     receipt: { type: String, required: true },
     amountPaise: { type: Number, required: true },

@@ -13,6 +13,7 @@ import {
 } from '../services/paymentIdempotencyService';
 import { createRazorpayOrder, verifyRazorpayWebhookSignature } from '../services/razorpayService';
 import { emitAlert, logEvent } from '../utils/observability';
+import { creditWallet } from '../services/walletService';
 
 const router = Router();
 
@@ -29,41 +30,6 @@ function parseOptionalNumeric(value: unknown): number | undefined {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : undefined;
 }
-
-router.post('/estimate', requireJwt, async (req: Request, res: Response) => {
-  try {
-    const {
-      geminiInputTokens,
-      geminiOutputTokens,
-      ocrPages,
-      gcsStorageGb,
-      gcsEgressGb,
-      profitMarginPercent,
-    } = req.body as Record<string, unknown>;
-
-    const breakdown = calculateSpendWithProfit({
-      geminiInputTokens: parseNumeric(geminiInputTokens),
-      geminiOutputTokens: parseNumeric(geminiOutputTokens),
-      ocrPages: parseNumeric(ocrPages),
-      gcsStorageGb: parseNumeric(gcsStorageGb),
-      gcsEgressGb: parseNumeric(gcsEgressGb),
-      profitMarginPercent: parseOptionalNumeric(profitMarginPercent),
-    });
-
-    return res.status(200).json({
-      message: 'Spend estimate calculated successfully.',
-      breakdown,
-      razorpayAmountPaise: inrToPaise(breakdown.finalChargeInr),
-    });
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    logEvent('error', 'Failed to estimate spend.', undefined, error);
-    return res.status(500).json({
-      message: 'Failed to estimate spend.',
-      error: errorMessage,
-    });
-  }
-});
 
 router.post('/razorpay/order', requireJwt, async (req: Request, res: Response) => {
   try {
@@ -101,24 +67,57 @@ router.post('/razorpay/order', requireJwt, async (req: Request, res: Response) =
       }
     }
     const {
+      rechargeAmountInr,
       geminiInputTokens,
       geminiOutputTokens,
       ocrPages,
       gcsStorageGb,
       gcsEgressGb,
-      profitMarginPercent,
     } = req.body as Record<string, unknown>;
 
-    const safeProfitMargin = parseNumeric(profitMarginPercent, Number(process.env.BILLING_PROFIT_MARGIN_PERCENT || 40));
+    const requestedRechargeAmountInr = parseOptionalNumeric(rechargeAmountInr);
+    const isWalletRecharge = requestedRechargeAmountInr !== undefined && requestedRechargeAmountInr > 0;
 
-    const breakdown = calculateSpendWithProfit({
-      geminiInputTokens: parseNumeric(geminiInputTokens),
-      geminiOutputTokens: parseNumeric(geminiOutputTokens),
-      ocrPages: parseNumeric(ocrPages),
-      gcsStorageGb: parseNumeric(gcsStorageGb),
-      gcsEgressGb: parseNumeric(gcsEgressGb),
-      profitMarginPercent: safeProfitMargin,
-    });
+    if (isWalletRecharge && Number(requestedRechargeAmountInr) < 100) {
+      return res.status(400).json({
+        message: 'Minimum wallet recharge amount is Rs 100.',
+        minimumRechargeAmountInr: 100,
+        requestedRechargeAmountInr,
+      });
+    }
+
+    const safeProfitMargin = Number(process.env.BILLING_PROFIT_MARGIN_PERCENT || 30);
+
+    const breakdown = isWalletRecharge
+      ? {
+          geminiInputCostInr: 0,
+          geminiOutputCostInr: 0,
+          geminiTotalCostInr: 0,
+          ocrCostInr: 0,
+          gcsStorageCostInr: 0,
+          gcsEgressCostInr: 0,
+          infraCostInr: 0,
+          baseCostInr: Number(requestedRechargeAmountInr || 0),
+          profitInr: 0,
+          finalChargeInr: Number(requestedRechargeAmountInr || 0),
+          rates: {
+            geminiInputPer1kInr: 0,
+            geminiOutputPer1kInr: 0,
+            ocrPerPageInr: 0,
+            gcsStoragePerGbInr: 0,
+            gcsEgressPerGbInr: 0,
+            infraFlatInr: 0,
+            profitMarginPercent: 0,
+          },
+        }
+      : calculateSpendWithProfit({
+          geminiInputTokens: parseNumeric(geminiInputTokens),
+          geminiOutputTokens: parseNumeric(geminiOutputTokens),
+          ocrPages: parseNumeric(ocrPages),
+          gcsStorageGb: parseNumeric(gcsStorageGb),
+          gcsEgressGb: parseNumeric(gcsEgressGb),
+          profitMarginPercent: safeProfitMargin,
+        });
 
     const amountPaise = inrToPaise(breakdown.finalChargeInr);
     const receipt = `ag_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -136,6 +135,7 @@ router.post('/razorpay/order', requireJwt, async (req: Request, res: Response) =
     const paymentOrder = await paymentOrderModel.create({
       userId: String(user.id),
       idempotencyKey,
+      orderType: isWalletRecharge ? 'wallet_recharge' : 'usage',
       razorpayOrderId: razorpayOrder.id,
       receipt,
       amountPaise,
@@ -177,6 +177,7 @@ router.post('/razorpay/order', requireJwt, async (req: Request, res: Response) =
       localOrderId: paymentOrder.id,
       breakdown,
       idempotent: false,
+      orderType: isWalletRecharge ? 'wallet_recharge' : 'usage',
     });
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
@@ -244,6 +245,10 @@ router.post('/razorpay/webhook', async (req: Request, res: Response) => {
         return res.status(200).json({ message: 'Order already paid. Duplicate capture ignored.' });
       }
 
+      if (!existingOrder) {
+        return res.status(404).json({ message: 'Payment order not found for webhook order_id.' });
+      }
+
       await paymentOrderModel.updateOne(
         { razorpayOrderId: orderId },
         {
@@ -255,6 +260,18 @@ router.post('/razorpay/webhook', async (req: Request, res: Response) => {
           },
         }
       );
+
+      if (existingOrder.orderType === 'wallet_recharge') {
+        await creditWallet({
+          userId: String(existingOrder.userId),
+          amountInr: Number(existingOrder.amountInr || 0),
+          reason: 'wallet_recharge',
+          referenceId: orderId,
+          metadata: {
+            paymentId,
+          },
+        });
+      }
     } else if (event === 'payment.failed') {
       await paymentOrderModel.updateOne(
         { razorpayOrderId: orderId },

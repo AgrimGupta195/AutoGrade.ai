@@ -14,6 +14,7 @@ export type GradingJobResult = {
   vectorWarning: string | null;
   gradedSubmissions: number;
   gradedAttachments: number;
+  newlyGradedAttachments: number;
   failedAttachments: number;
   spendEstimate: {
     geminiInputTokens: number;
@@ -122,6 +123,7 @@ export async function processSubmissionGrading(
 
   let processed = 0;
   let failed = 0;
+  let newlyGradedAttachments = 0;
   let totalGeminiInputTokens = 0;
   let totalGeminiOutputTokens = 0;
   let estimatedOcrPages = 0;
@@ -259,6 +261,8 @@ export async function processSubmissionGrading(
             status: 'completed',
           });
         }
+
+        newlyGradedAttachments += 1;
       } catch (error) {
         failed += 1;
         if (onDebug) {
@@ -302,6 +306,7 @@ export async function processSubmissionGrading(
     vectorWarning,
     gradedSubmissions: studentSubmissions.length,
     gradedAttachments: processed,
+    newlyGradedAttachments,
     failedAttachments: failed,
     spendEstimate: {
       geminiInputTokens: totalGeminiInputTokens,

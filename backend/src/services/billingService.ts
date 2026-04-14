@@ -53,7 +53,7 @@ export function calculateSpendWithProfit(input: SpendInput): SpendBreakdown {
   const profitMarginPercent =
     input.profitMarginPercent !== undefined
       ? input.profitMarginPercent
-      : envNumber('BILLING_PROFIT_MARGIN_PERCENT', 40);
+      : envNumber('BILLING_PROFIT_MARGIN_PERCENT', 30);
 
   const safeInputTokens = Math.max(0, input.geminiInputTokens || 0);
   const safeOutputTokens = Math.max(0, input.geminiOutputTokens || 0);

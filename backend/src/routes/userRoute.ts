@@ -2,6 +2,7 @@ import { Request, Response, Router } from 'express';
 import requireJwt from '../middlewares/requireJwt'; // our middleware to authenticate using JWT
 import UserService from '../services/UserService'; // assuming you have a service
 import type { User } from '../database/models/userModel';
+import { WalletError, getWalletBalance } from '../services/walletService';
 
 const router = Router();
 
@@ -24,6 +25,26 @@ router.get('/', requireJwt, async (req: Request, res: Response) => {
     return res.status(200).json(veryVerySecretUserInfo);
   } catch (error) {
     return res.status(500).json({ message: 'An error occurred while fetching user info', error });
+  }
+});
+
+router.get('/wallet/balance', requireJwt, async (req: Request, res: Response) => {
+  try {
+    const user = req.user as User;
+    const walletBalanceInr = await getWalletBalance(user.id);
+
+    return res.status(200).json({
+      walletBalanceInr,
+    });
+  } catch (error) {
+    if (error instanceof WalletError) {
+      return res.status(error.code).json({ message: error.message });
+    }
+
+    return res.status(500).json({
+      message: 'An error occurred while fetching wallet balance',
+      error,
+    });
   }
 });
 

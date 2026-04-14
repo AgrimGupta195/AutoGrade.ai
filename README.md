@@ -67,6 +67,9 @@ Purpose: OAuth callback endpoint. Frontend usually does not call this directly.
 1. `GET /api/user`
 Purpose: Current authenticated user profile.
 
+2. `GET /api/user/wallet/balance`
+Purpose: Return the current wallet balance for the authenticated user.
+
 ### Classroom Routes (Protected)
 
 1. `GET /api/classroom/courses`
@@ -110,9 +113,10 @@ Response: queued job metadata including `jobId`, `requestId`, `statusEndpoint`.
 
 Quota + Resume Notes:
 - Free tier is enforced per account (default: `FREE_COPIES_PER_ACCOUNT=5`).
-- If free quota is exhausted, API returns `402` and asks user to purchase credits.
+- If the request exceeds the remaining free quota, the extra copies are billed from wallet balance.
+- If wallet balance is insufficient for the paid portion, API returns `402` and asks user to recharge first.
 - Recheck is resume-safe: already graded attachments are skipped; only pending attachments are processed.
-- Response includes free quota details: `freeCopiesLimit`, `usedFreeCopies`, `remainingFreeCopies`, `consumedFreeCopies`.
+- Response includes billing details: `freeCopiesLimit`, `usedFreeCopies`, `remainingFreeCopies`, `consumedFreeCopies`, `paidCopiesToConsume`, `paidCopyCostInr`, `requiredWalletInr`, `walletBalanceInr`.
 - If no pending attachments are found, API returns `400`.
 
 6. `GET /api/classroom/coursework/:courseId/:courseWorkId/submissions/jobs/:jobId`
@@ -158,31 +162,26 @@ Form fields:
 - `folderId` optional
 
 ### Payment Routes
-
-1. `POST /api/payments/estimate` (Protected)
-Purpose: Estimate billing from Gemini tokens + OCR pages + GCS storage/egress + profit margin.
+1. `POST /api/payments/razorpay/order` (Protected)
+Purpose: Create a Razorpay order for either a wallet recharge or a usage-based charge.
+Recommended frontend flow: send `rechargeAmountInr` to top up wallet.
 Body fields:
-- `geminiInputTokens`
-- `geminiOutputTokens`
-- `ocrPages`
-- `gcsStorageGb`
-- `gcsEgressGb`
-- `profitMarginPercent` optional
-
-2. `POST /api/payments/razorpay/order` (Protected)
-Purpose: Create Razorpay order from spend estimate.
-Body fields: same as `/estimate`.
+- `rechargeAmountInr` for wallet recharge orders, minimum `100`
+- Or the same usage fields used by internal usage billing flows
 Optional header:
 - `x-idempotency-key` (recommended) to safely retry without creating duplicate orders.
 Behavior:
 - If the same `x-idempotency-key` is reused for the same user, API returns the existing order instead of creating a new one.
+- Recharge orders are marked as `wallet_recharge` and are credited to the user wallet after `payment.captured`.
+- Profit margin is fixed at **30%** server-side and cannot be overridden by the client. To change, set `BILLING_PROFIT_MARGIN_PERCENT` env var.
 
-3. `POST /api/payments/razorpay/webhook` (Public, Razorpay only)
+2. `POST /api/payments/razorpay/webhook` (Public, Razorpay only)
 Purpose: Process payment success/failure events from Razorpay.
 Security:
 - Verifies `x-razorpay-signature`.
 - Deduplicates events using `x-razorpay-event-id` (replay protection).
 - Ignores duplicate `payment.captured` for already-paid orders.
+- Credits wallet balance for successful wallet recharge orders.
 
 Observability:
 - Structured payment logs are emitted for order creation/webhook success/failure.
@@ -193,6 +192,8 @@ Observability:
 ### Critical Fixes Applied
 - CourseWork schema mismatch resolved: `createCoursework` now stores `maxScore`, `strictness`, and `rubricContext` defaults to prevent database validation errors.
 - Route naming normalized: `/coursework/created/:courseId` now returns stored coursework; `/coursework/notCreated/:courseId` returns un-synced coursework.
+- Wallet-based billing added: users can recharge a wallet balance and grading debits wallet usage automatically instead of requiring manual spend inputs.
+- **Profit margin locked server-side**: Fixed at 30% (configurable via `BILLING_PROFIT_MARGIN_PERCENT` env var). Clients cannot override profit margin.
 
 ### Recommended Before Production
 1. **Gate Test-Only Drive Endpoints**: Routes `/api/drive/download/:fileId`, `/api/drive/process/:fileId`, `/api/drive/gcs/test`, `/api/drive/extract/local` are test utilities. Either remove them or gate behind `NODE_ENV !== 'production'` check.
@@ -200,14 +201,17 @@ Observability:
 3. **Payment Replay + Idempotency Added**: webhook replay protection and duplicate capture handling are implemented; clients should send `x-idempotency-key` for order creation retries.
 4. **Review Auto-Signup**: The `/api/auth/login` endpoint auto-creates users if not found. Ensure this matches your intended onboarding flow.
 5. **Observability Alerts**: set `ALERT_WEBHOOK_URL` to receive payment failure/webhook processing failure alerts.
-6. **Resume Behavior**: grading resumes only when user triggers submissions endpoint again; auto-resume on payment capture is not enabled yet.
+6. **Wallet Billing Behavior**: grading now consumes wallet balance automatically during processing; if the wallet is low, users should recharge first.
+7. **Resume Behavior**: grading resumes only when user triggers submissions endpoint again; payment capture does not auto-start grading.
 
 ## Quick Frontend Usage Pattern
 
 1. Login/signup to obtain `authToken`.
 2. Store token in memory/localStorage.
 3. Add `Authorization: Bearer <token>` to protected requests.
-4. For long-running grading, call submissions route once, then poll job status route.
+4. Check wallet balance with `GET /api/user/wallet/balance` before starting a grading job.
+5. Recharge wallet with `POST /api/payments/razorpay/order` using `rechargeAmountInr`, then complete payment in Razorpay checkout.
+6. For long-running grading, call submissions route once, then poll job status route.
 
 ## Minimal Fetch Example
 

@@ -264,33 +264,12 @@
 
       <div class="card">
         <h2>Payments (Razorpay)</h2>
-        <p class="note">Estimate charge from Gemini + OCR + GCS spend and create Razorpay order.</p>
+        <p class="note">Create a wallet recharge order. Processing charges are auto-deducted from wallet during grading.</p>
         <div class="row">
-          <label for="payInputTokens">Gemini Input Tokens</label>
-          <input id="payInputTokens" type="number" value="12000" min="0" />
+          <label for="rechargeAmountInr">Recharge Amount (INR)</label>
+          <input id="rechargeAmountInr" type="number" value="100" min="100" step="1" />
         </div>
-        <div class="row">
-          <label for="payOutputTokens">Gemini Output Tokens</label>
-          <input id="payOutputTokens" type="number" value="1800" min="0" />
-        </div>
-        <div class="row">
-          <label for="payOcrPages">OCR Pages</label>
-          <input id="payOcrPages" type="number" value="3" min="0" />
-        </div>
-        <div class="row">
-          <label for="payStorageGb">GCS Storage (GB)</label>
-          <input id="payStorageGb" type="number" value="0.01" step="0.001" min="0" />
-        </div>
-        <div class="row">
-          <label for="payEgressGb">GCS Egress (GB)</label>
-          <input id="payEgressGb" type="number" value="0.01" step="0.001" min="0" />
-        </div>
-        <div class="row">
-          <label for="payProfitMargin">Profit Margin %</label>
-          <input id="payProfitMargin" type="number" value="40" min="0" />
-        </div>
-        <button id="estimateSpendBtn">Estimate Spend</button>
-        <button id="createOrderBtn">Create Razorpay Order</button>
+        <button id="createOrderBtn">Recharge Wallet</button>
       </div>
     </div>
 
@@ -480,30 +459,17 @@
         });
       }
 
-      function getPaymentPayload() {
+      function getWalletRechargePayload() {
         return {
-          geminiInputTokens: Number(qs("payInputTokens").value || 0),
-          geminiOutputTokens: Number(qs("payOutputTokens").value || 0),
-          ocrPages: Number(qs("payOcrPages").value || 0),
-          gcsStorageGb: Number(qs("payStorageGb").value || 0),
-          gcsEgressGb: Number(qs("payEgressGb").value || 0),
-          profitMarginPercent: Number(qs("payProfitMargin").value || 0),
+          rechargeAmountInr: Number(qs("rechargeAmountInr").value || 0),
         };
-      }
-
-      async function estimateSpend() {
-        return apiFetch("/api/payments/estimate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(getPaymentPayload()),
-        });
       }
 
       async function createRazorpayOrder() {
         return apiFetch("/api/payments/razorpay/order", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(getPaymentPayload()),
+          body: JSON.stringify(getWalletRechargePayload()),
         });
       }
 
@@ -524,7 +490,7 @@
           amount: order.amountPaise,
           currency: order.currency || "INR",
           name: "AutoGrade.ai",
-          description: "Usage-based grading payment",
+          description: "Wallet recharge",
           order_id: order.orderId,
           prefill: {
             email: qs("email").value.trim() || undefined,
@@ -659,26 +625,15 @@
         }
       });
 
-      qs("estimateSpendBtn").addEventListener("click", async function () {
-        try {
-          setStatus("Estimating spend...", "");
-          const data = await estimateSpend();
-          setOutput(data);
-          setStatus("Spend estimated.", "ok");
-        } catch (err) {
-          setStatus(err.message || "Failed to estimate spend", "err");
-        }
-      });
-
       qs("createOrderBtn").addEventListener("click", async function () {
         try {
-          setStatus("Creating Razorpay order...", "");
+          setStatus("Creating wallet recharge order...", "");
           const data = await createRazorpayOrder();
           setOutput(data);
-          setStatus("Razorpay order created. Opening checkout...", "");
+          setStatus("Recharge order created. Opening checkout...", "");
           openRazorpayCheckout(data);
         } catch (err) {
-          setStatus(err.message || "Failed to create Razorpay order", "err");
+          setStatus(err.message || "Failed to create recharge order", "err");
         }
       });
 
