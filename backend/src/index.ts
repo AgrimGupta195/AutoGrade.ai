@@ -21,7 +21,11 @@ import connectDB from './database/db';
 const app = express();
 app.set('trust proxy', 1);
 
-const allowedOrigins = [process.env.FE_BASE_URL, 'http://localhost:3001'].filter(
+const allowedOrigins = [
+  process.env.FE_BASE_URL,
+  'https://autograde-frontend.vercel.app',
+  'http://localhost:3001',
+].filter(
   (origin): origin is string => Boolean(origin)
 );
 
@@ -45,7 +49,7 @@ const allowedOrigins = [process.env.FE_BASE_URL, 'http://localhost:3001'].filter
 app.use(cors({
   origin: allowedOrigins,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS','PATCH'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-idempotency-key'],
     credentials: true
 }))
 
