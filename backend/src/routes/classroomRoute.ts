@@ -380,6 +380,7 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
     const user = req.user as User;
     const requestId = `grade-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const freeCopiesLimit = Number(process.env.FREE_COPIES_PER_ACCOUNT || 5);
+    const paidCopyCostInr = Number(process.env.PAID_COPY_COST_INR || 7);
     const { driveId, rubricContext, strictness, maxScore } = req.body as {
       driveId?: string;
       rubricContext?: string;
@@ -397,15 +398,6 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
     });
     const remainingFreeCopies = Math.max(0, freeCopiesLimit - usedFreeCopies);
 
-    if (remainingFreeCopies <= 0) {
-      return res.status(402).json({
-        message: 'Free quota exhausted. Please purchase credits to continue grading.',
-        freeCopiesLimit,
-        usedFreeCopies,
-        remainingFreeCopies,
-      });
-    }
-
     const requestedCopies = await countPendingCopiesForCoursework(user, safeCourseId, safeCourseWorkId);
     if (requestedCopies === 0) {
       return res.status(400).json({
@@ -416,13 +408,22 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
       });
     }
 
-    if (requestedCopies > remainingFreeCopies) {
+    const freeCopiesToConsume = Math.min(remainingFreeCopies, requestedCopies);
+    const paidCopiesToConsume = Math.max(0, requestedCopies - freeCopiesToConsume);
+    const requiredWalletInr = Math.round(paidCopiesToConsume * paidCopyCostInr * 100) / 100;
+    const walletBalanceInr = Number((user as any).walletBalanceInr || 0);
+
+    if (requiredWalletInr > walletBalanceInr) {
       return res.status(402).json({
-        message: 'Requested copies exceed remaining free quota. Please purchase credits.',
+        message: 'Insufficient wallet balance. Please recharge to continue grading remaining copies.',
         freeCopiesLimit,
         usedFreeCopies,
         remainingFreeCopies,
         requestedCopies,
+        paidCopiesToConsume,
+        paidCopyCostInr,
+        requiredWalletInr,
+        walletBalanceInr,
       });
     }
 
@@ -461,6 +462,10 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
       strictness,
       maxScore,
       referenceFileUrl,
+      billing: {
+        freeCopiesAtStart: freeCopiesToConsume,
+        costPerCopyInr: paidCopyCostInr,
+      },
       debug: {
         requestId,
         enqueuedAt: new Date().toISOString(),
@@ -484,8 +489,12 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
       status: 'queued',
       freeCopiesLimit,
       usedFreeCopies,
-      remainingFreeCopies: Math.max(0, remainingFreeCopies - requestedCopies),
-      consumedFreeCopies: requestedCopies,
+      remainingFreeCopies: Math.max(0, remainingFreeCopies - freeCopiesToConsume),
+      consumedFreeCopies: freeCopiesToConsume,
+      paidCopiesToConsume,
+      paidCopyCostInr,
+      requiredWalletInr,
+      walletBalanceInr,
       statusEndpoint: `/api/classroom/coursework/${safeCourseId}/${safeCourseWorkId}/submissions/jobs/${job.id}`,
     });
   } catch (error) {

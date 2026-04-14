@@ -2,6 +2,7 @@ import { Worker } from 'bullmq';
 import { GRADING_QUEUE_NAME, GradingJobPayload } from '../queue/gradingQueue';
 import { createRedisConnection } from '../queue/redis';
 import { processSubmissionGrading } from '../services/submissionGradingService';
+import { debitWallet } from '../services/walletService';
 
 let workerInstance: Worker<GradingJobPayload> | null = null;
 
@@ -60,9 +61,45 @@ export function startGradingWorker() {
   });
 
   workerInstance.on('completed', (job) => {
+    const completedResult = (job.returnvalue || {}) as {
+      newlyGradedAttachments?: number;
+    };
+    const freeCopiesAtStart = Number(job.data?.billing?.freeCopiesAtStart || 0);
+    const costPerCopyInr = Number(job.data?.billing?.costPerCopyInr || 0);
+    const newlyGradedAttachments = Number(completedResult.newlyGradedAttachments || 0);
+    const paidCopies = Math.max(0, newlyGradedAttachments - freeCopiesAtStart);
+    const amountToDebitInr = Math.round(paidCopies * costPerCopyInr * 100) / 100;
+
+    if (amountToDebitInr > 0) {
+      debitWallet({
+        userId: job.data.user.id,
+        amountInr: amountToDebitInr,
+        reason: 'grading_usage',
+        referenceId: String(job.id),
+        metadata: {
+          courseId: job.data.courseId,
+          courseWorkId: job.data.courseWorkId,
+          paidCopies,
+          newlyGradedAttachments,
+          freeCopiesAtStart,
+          costPerCopyInr,
+        },
+      }).catch((error) => {
+        console.error('[BullMQ] wallet debit failed after grading completion', {
+          jobId: job.id,
+          userId: job.data.user.id,
+          amountToDebitInr,
+          error: error instanceof Error ? error.message : error,
+        });
+      });
+    }
+
     console.log('[BullMQ] grading job completed', {
       jobId: job.id,
       requestId: job.data?.debug?.requestId || null,
+      newlyGradedAttachments,
+      paidCopies,
+      amountToDebitInr,
       returnValue: job.returnvalue || null,
     });
   });

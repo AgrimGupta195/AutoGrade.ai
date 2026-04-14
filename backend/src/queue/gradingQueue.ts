@@ -22,6 +22,10 @@ export type GradingJobPayload = {
   strictness?: 'Easy' | 'Medium' | 'Hard';
   maxScore?: number;
   referenceFileUrl?: string;
+  billing?: {
+    freeCopiesAtStart: number;
+    costPerCopyInr: number;
+  };
   debug?: {
     requestId: string;
     enqueuedAt: string;

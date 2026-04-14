@@ -8,6 +8,7 @@ export interface UserInfo {
   id: string;
   email: string;
   fullName: string;
+  walletBalanceInr: number;
 }
 
 /**
@@ -28,6 +29,7 @@ async function getUser(params: GetUserParams): Promise<UserInfo> {
     id: user.id,
     email: user.email,
     fullName: user.fullName,
+    walletBalanceInr: Number((user as any).walletBalanceInr || 0),
   };
 }
 
