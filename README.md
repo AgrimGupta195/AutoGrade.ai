@@ -1,12 +1,4 @@
-# AutoGrade.ai
-## Backend Base URL
-
-- Default: `https://autograde-ai-9zve.onrender.com`
-- Optional override in `.env`:
-
-```dotenv
-VITE_BACKEND_URL=https://autograde-ai-9zve.onrender.com
-```
+# AutoGrade.ai
 
 ## Auth Model
 
@@ -17,9 +9,7 @@ VITE_BACKEND_URL=https://autograde-ai-9zve.onrender.com
 3. Google OAuth callback redirect query (`?accessToken=...`)
 
 ## Route List (Frontend Reference)
-
-Base URL prefix for all routes below: `https://autograde-ai-9zve.onrender.com`
-
+
 ### Public Routes
 
 1. `GET /`
@@ -216,7 +206,7 @@ Observability:
 ## Minimal Fetch Example
 
 ```js
-const BASE = import.meta.env.VITE_BACKEND_URL || "https://autograde-ai-9zve.onrender.com";
+const BASE = import.meta.env.VITE_BACKEND_URL;
 
 async function login(email, fullName) {
 	const res = await fetch(`${BASE}/api/auth/login`, {
