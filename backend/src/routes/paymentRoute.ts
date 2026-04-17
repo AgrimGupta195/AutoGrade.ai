@@ -13,7 +13,7 @@ import {
   shouldIgnoreDuplicateCapture,
   shouldIgnoreDuplicateWebhookEvent,
 } from '../services/paymentIdempotencyService';
-import { createRazorpayOrder, verifyRazorpayWebhookSignature } from '../services/razorpayService';
+import { createRazorpayOrder, verifyRazorpayPaymentSignature, verifyRazorpayWebhookSignature } from '../services/razorpayService';
 import { emitAlert, logEvent } from '../utils/observability';
 import { creditWallet } from '../services/walletService';
 
@@ -339,6 +339,122 @@ router.post('/razorpay/webhook', async (req: Request, res: Response) => {
     });
     return res.status(500).json({
       message: 'Failed to process Razorpay webhook.',
+    });
+  }
+});
+
+const verifyPaymentSchema = z.object({
+  razorpay_order_id: z.string().min(1),
+  razorpay_payment_id: z.string().min(1),
+  razorpay_signature: z.string().min(1),
+});
+
+router.post('/razorpay/verify', requireJwt, validate(verifyPaymentSchema), async (req: Request, res: Response) => {
+  try {
+    const user = req.user as User;
+    const {
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature,
+    } = req.body as z.infer<typeof verifyPaymentSchema>;
+
+    // 1. Verify the Razorpay payment signature
+    const isValid = verifyRazorpayPaymentSignature(
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature
+    );
+
+    if (!isValid) {
+      logEvent('warn', 'Payment signature verification failed.', {
+        userId: String(user.id),
+        razorpay_order_id,
+        razorpay_payment_id,
+      });
+      return res.status(400).json({ message: 'Invalid payment signature.' });
+    }
+
+    // 2. Find the local payment order
+    const existingOrder = await paymentOrderModel.findOne({
+      razorpayOrderId: razorpay_order_id,
+      userId: String(user.id),
+    }).lean();
+
+    if (!existingOrder) {
+      return res.status(404).json({ message: 'Payment order not found.' });
+    }
+
+    // 3. If already paid, return current status (idempotent)
+    if (existingOrder.status === 'paid') {
+      logEvent('info', 'Payment already verified and wallet credited.', {
+        userId: String(user.id),
+        razorpay_order_id,
+      });
+      return res.status(200).json({
+        message: 'Payment already verified.',
+        orderId: razorpay_order_id,
+        paymentId: razorpay_payment_id,
+        status: 'paid',
+        amountInr: existingOrder.amountInr,
+      });
+    }
+
+    // 4. Credit the wallet BEFORE marking paid (same logic as webhook)
+    const creditAmountInr = Number(existingOrder.amountInr || 0);
+    const creditReason =
+      existingOrder.orderType === 'wallet_recharge' ? 'wallet_recharge' : 'usage_payment';
+
+    let newBalance = 0;
+    if (creditAmountInr > 0) {
+      newBalance = await creditWallet({
+        userId: String(existingOrder.userId),
+        amountInr: creditAmountInr,
+        reason: creditReason,
+        referenceId: razorpay_order_id,
+        metadata: {
+          paymentId: razorpay_payment_id,
+          orderType: existingOrder.orderType,
+          verifiedBy: 'client',
+        },
+      });
+    }
+
+    // 5. Mark order as paid
+    await paymentOrderModel.updateOne(
+      { razorpayOrderId: razorpay_order_id },
+      {
+        $set: {
+          status: 'paid',
+          paymentId: razorpay_payment_id,
+          paidAt: new Date(),
+        },
+      }
+    );
+
+    logEvent('info', 'Payment verified and wallet credited.', {
+      userId: String(user.id),
+      razorpay_order_id,
+      razorpay_payment_id,
+      creditAmountInr,
+      newBalance,
+    });
+
+    return res.status(200).json({
+      message: 'Payment verified and wallet updated.',
+      orderId: razorpay_order_id,
+      paymentId: razorpay_payment_id,
+      status: 'paid',
+      amountInr: existingOrder.amountInr,
+      walletBalanceInr: newBalance,
+    });
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    logEvent('error', 'Payment verification failed.', undefined, error);
+    await emitAlert('Payment Verification Failed', {
+      error: errorMessage,
+    });
+    return res.status(500).json({
+      message: 'Payment verification failed.',
     });
   }
 });

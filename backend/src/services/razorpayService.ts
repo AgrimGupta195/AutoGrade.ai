@@ -85,3 +85,30 @@ export function verifyRazorpayWebhookSignature(rawBody: Buffer, signature: strin
 
   return crypto.timingSafeEqual(expectedBuf, signatureBuf);
 }
+
+/**
+ * Verifies the payment signature returned by Razorpay Checkout on the client.
+ * The signature is an HMAC-SHA256 of `orderId|paymentId` using the
+ * Razorpay Key Secret (NOT the webhook secret).
+ */
+export function verifyRazorpayPaymentSignature(
+  orderId: string,
+  paymentId: string,
+  signature: string
+): boolean {
+  const { keySecret } = getRazorpayConfig();
+
+  const expected = crypto
+    .createHmac('sha256', keySecret)
+    .update(`${orderId}|${paymentId}`)
+    .digest('hex');
+
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const signatureBuf = Buffer.from(signature, 'utf8');
+
+  if (expectedBuf.length !== signatureBuf.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(expectedBuf, signatureBuf);
+}
