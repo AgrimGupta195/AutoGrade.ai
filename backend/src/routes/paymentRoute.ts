@@ -244,18 +244,7 @@ router.post('/razorpay/webhook', async (req: Request, res: Response) => {
         return res.status(404).json({ message: 'Payment order not found for webhook order_id.' });
       }
 
-      if (existingOrder.orderType === 'wallet_recharge') {
-        await creditWallet({
-          userId: String(existingOrder.userId),
-          amountInr: Number(existingOrder.amountInr || 0),
-          reason: 'wallet_recharge',
-          referenceId: orderId,
-          metadata: {
-            paymentId,
-          },
-        });
-      }
-
+      // Check for duplicate capture FIRST — before any mutation
       if (shouldIgnoreDuplicateCapture(event, existingOrder.status as any)) {
         await paymentWebhookEventModel.create({
           eventId,
@@ -270,6 +259,29 @@ router.post('/razorpay/webhook', async (req: Request, res: Response) => {
         return res.status(200).json({ message: 'Order already paid. Duplicate capture ignored.' });
       }
 
+      // Credit the wallet BEFORE marking the order as paid.
+      // If creditWallet fails, the order stays in 'created' status so that
+      // Razorpay's webhook retry will re-attempt the credit. The idempotent
+      // creditWallet (via unique referenceId on walletTransaction) ensures
+      // double-credits cannot happen even if the webhook fires twice.
+      const creditAmountInr = Number(existingOrder.amountInr || 0);
+      const creditReason =
+        existingOrder.orderType === 'wallet_recharge' ? 'wallet_recharge' : 'usage_payment';
+
+      if (creditAmountInr > 0) {
+        await creditWallet({
+          userId: String(existingOrder.userId),
+          amountInr: creditAmountInr,
+          reason: creditReason,
+          referenceId: orderId,
+          metadata: {
+            paymentId,
+            orderType: existingOrder.orderType,
+          },
+        });
+      }
+
+      // Mark order as paid AFTER the wallet has been credited successfully.
       await paymentOrderModel.updateOne(
         { razorpayOrderId: orderId },
         {
