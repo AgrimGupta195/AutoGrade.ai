@@ -1,6 +1,7 @@
 import { Strategy as GoogleStrategy, Profile, VerifyCallback } from 'passport-google-oauth20';
 import User from '../database/models/userModel'; // mock user class
 import { v4 as uuidv4 } from 'uuid';
+import { encryptToken } from '../utils/encryption';
 
 export const isGoogleOAuthConfigured = Boolean(
   process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET
@@ -40,10 +41,10 @@ async function verify(accessToken: string, refreshToken: string, profile: Profil
       }
     }
 
-    // Persist Google OAuth tokens so protected Google APIs can be called later.
-    user.googleAccessToken = accessToken;
+    // Persist Google OAuth tokens encrypted so protected Google APIs can be called later.
+    user.googleAccessToken = encryptToken(accessToken);
     if (refreshToken) {
-      user.googleRefreshToken = refreshToken;
+      user.googleRefreshToken = encryptToken(refreshToken);
     }
     await user.save();
 

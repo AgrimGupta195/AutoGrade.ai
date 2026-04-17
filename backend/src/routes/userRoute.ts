@@ -24,7 +24,8 @@ router.get('/', requireJwt, async (req: Request, res: Response) => {
     // it is a mock, you MUST return only the necessary info :)
     return res.status(200).json(veryVerySecretUserInfo);
   } catch (error) {
-    return res.status(500).json({ message: 'An error occurred while fetching user info', error });
+    console.error('User info fetch error:', error);
+    return res.status(500).json({ message: 'An error occurred while fetching user info' });
   }
 });
 
@@ -41,9 +42,9 @@ router.get('/wallet/balance', requireJwt, async (req: Request, res: Response) =>
       return res.status(error.code).json({ message: error.message });
     }
 
+    console.error('Wallet balance fetch error:', error);
     return res.status(500).json({
       message: 'An error occurred while fetching wallet balance',
-      error,
     });
   }
 });

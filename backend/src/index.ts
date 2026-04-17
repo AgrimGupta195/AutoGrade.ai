@@ -86,8 +86,8 @@ const gradingLimiter = rateLimit({
 // Razorpay webhook signature verification requires raw request body.
 app.use('/api/payments/razorpay/webhook', express.raw({ type: 'application/json' }));
 
-// middleware to parse json bodies
-app.use(json({ limit: '50mb' }));
+// middleware to parse json bodies - reduced limit to prevent DOS
+app.use(json({ limit: '1mb' }));
 
 // authRoute
 app.use('/api/auth', authLimiter, authRoute);
@@ -107,10 +107,12 @@ app.use('/api/payments', paymentLimiter, paymentRoute);
 // // aiWorkerRoute
 // app.use('/api/ai-worker', aiWorkerRoute);
 
-// simple frontend page to test auth + protected endpoints
-app.get('/test', (req: Request, res: Response) => {
-  return res.sendFile(path.join(process.cwd(), 'src', 'public', 'test.html'));
-});
+// simple frontend page to test auth + protected endpoints (dev only)
+if (process.env.NODE_ENV !== 'production') {
+  app.get('/test', (req: Request, res: Response) => {
+    return res.sendFile(path.join(process.cwd(), 'src', 'public', 'test.html'));
+  });
+}
 
 // Health check endpoint
 app.get('/health', (req: Request, res: Response) => {
@@ -149,8 +151,10 @@ async function initializeBackgroundServices() {
   }
 }
 
+let server: any;
+
 async function startServer() {
-  app.listen(PORT, () => {
+  server = app.listen(PORT, () => {
     console.log(`server is running on http://localhost:${PORT}`);
   });
 
@@ -159,3 +163,25 @@ async function startServer() {
 }
 
 startServer();
+
+// Graceful shutdown handling
+function shutdownGracefully(signal: string) {
+  console.log(`\n${signal} received. Shutting down gracefully...`);
+  if (server) {
+    server.close(() => {
+      console.log('HTTP server closed.');
+      process.exit(0);
+    });
+    
+    // Force close after 10 seconds if graceful shutdown fails
+    setTimeout(() => {
+      console.error('Could not close connections in time, forcefully shutting down');
+      process.exit(1);
+    }, 10000);
+  } else {
+    process.exit(0);
+  }
+}
+
+process.on('SIGTERM', () => shutdownGracefully('SIGTERM'));
+process.on('SIGINT', () => shutdownGracefully('SIGINT'));

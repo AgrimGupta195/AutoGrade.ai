@@ -1,9 +1,17 @@
 import { Strategy, ExtractJwt, VerifiedCallback } from 'passport-jwt';
 import User from '../database/models/userModel'; // mock user class
 
+const jwtSecret = process.env.JWT_SECRET;
+if (!jwtSecret) {
+  throw new Error(
+    'JWT_SECRET environment variable is required. ' +
+    'Generate one with: node -e "console.log(require(\'crypto\').randomBytes(64).toString(\'hex\'))"'
+  );
+}
+
 const options = {
   jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
-  secretOrKey: process.env.JWT_SECRET || 'secret-test',
+  secretOrKey: jwtSecret,
 };
 
 async function verify(payload: any, done: VerifiedCallback) {
