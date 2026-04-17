@@ -39,17 +39,42 @@ export async function creditWallet(input: WalletMutationInput): Promise<number> 
     throw new WalletError(400, 'Credit amount must be greater than zero.');
   }
 
+  // For idempotent credits (for example payment order callbacks), create
+  // the ledger row first so concurrent retries cannot double-increment balance.
   if (input.referenceId) {
-    const existing = await walletTransactionModel.findOne({
-      userId: input.userId,
-      type: 'credit',
-      reason: input.reason,
-      referenceId: input.referenceId,
-    }).lean();
-
-    if (existing) {
-      return getWalletBalance(input.userId);
+    let createdTx: any;
+    try {
+      createdTx = await walletTransactionModel.create({
+        userId: input.userId,
+        type: 'credit',
+        amountInr: amount,
+        reason: input.reason,
+        referenceId: input.referenceId,
+        metadata: input.metadata,
+      });
+    } catch (error: any) {
+      if (error?.code === 11000) {
+        return getWalletBalance(input.userId);
+      }
+      throw error;
     }
+
+    const updatedUser = await User.findByIdAndUpdate(
+      input.userId,
+      {
+        $inc: { walletBalanceInr: amount },
+      },
+      { new: true }
+    );
+
+    if (!updatedUser) {
+      if (createdTx?._id) {
+        await walletTransactionModel.deleteOne({ _id: createdTx._id });
+      }
+      throw new WalletError(404, 'User not found for wallet credit.');
+    }
+
+    return Number((updatedUser as any).walletBalanceInr || 0);
   }
 
   const updatedUser = await User.findByIdAndUpdate(
