@@ -3,6 +3,7 @@ import { google } from 'googleapis';
 import type { User } from '../database/models/userModel';
 import { extractTextFromFilesOrUrl } from '../utils/extractText';
 import { uploadBufferToGCS } from '../utils/gcs';
+import { decryptToken } from '../utils/encryption';
 
 export class GoogleAuthError extends Error {
   constructor(
@@ -32,10 +33,13 @@ export function getGoogleOAuth2Client(user: User) {
     throw new GoogleAuthError(400, 'Google Classroom access is not connected yet. Please sign in again with Google consent.');
   }
 
+  const accessToken = decryptToken(user.googleAccessToken);
+  const refreshToken = decryptToken(user.googleRefreshToken);
+
   const oauth2Client = new google.auth.OAuth2(clientId, clientSecret, callbackUrl);
   oauth2Client.setCredentials({
-    access_token: user.googleAccessToken,
-    refresh_token: user.googleRefreshToken,
+    access_token: accessToken,
+    refresh_token: refreshToken,
   });
 
   return oauth2Client;

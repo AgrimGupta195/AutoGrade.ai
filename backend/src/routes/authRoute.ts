@@ -28,86 +28,8 @@ const GOOGLE_AUTH_OPTIONS = {
   includeGrantedScopes: true,
 };
 
-// Local login route with auto-signup fallback
-router.post('/login', async (req: Request, res: Response) => {
-  try {
-    const { email, fullName } = req.body as { email?: string; fullName?: string };
-
-    if (!email) {
-      return res.status(400).json({ message: 'email is required' });
-    }
-
-    let user = await UserModel.findOne({ email });
-
-    // If user does not exist, create account automatically.
-    if (!user) {
-      const derivedName = email.split('@')[0] || 'User';
-      user = await UserModel.create({
-        googleId: `local-${uuidv4()}`,
-        email,
-        fullName: fullName || derivedName,
-        jwtSecureCode: uuidv4(),
-      });
-    }
-
-    const authToken = AuthService.generateToken({
-      id: user.id,
-      jwtSecureCode: user.jwtSecureCode,
-    });
-
-    return res.status(200).json({
-      message: 'Login successful',
-      authToken,
-      user: {
-        id: user.id,
-        email: user.email,
-        fullName: user.fullName,
-      },
-    });
-  } catch (error) {
-    return res.status(500).json({ message: 'An error occurred during login', error });
-  }
-});
-
-// Local signup route
-router.post('/signup', async (req: Request, res: Response) => {
-  try {
-    const { email, fullName } = req.body as { email?: string; fullName?: string };
-
-    if (!email || !fullName) {
-      return res.status(400).json({ message: 'email and fullName are required' });
-    }
-
-    const existingUser = await UserModel.findOne({ email });
-    if (existingUser) {
-      return res.status(409).json({ message: 'User already exists with this email' });
-    }
-
-    const createdUser = await UserModel.create({
-      googleId: `local-${uuidv4()}`,
-      email,
-      fullName,
-      jwtSecureCode: uuidv4(),
-    });
-
-    const authToken = AuthService.generateToken({
-      id: createdUser.id,
-      jwtSecureCode: createdUser.jwtSecureCode,
-    });
-
-    return res.status(201).json({
-      message: 'User signed up successfully',
-      authToken,
-      user: {
-        id: createdUser.id,
-        email: createdUser.email,
-        fullName: createdUser.fullName,
-      },
-    });
-  } catch (error) {
-    return res.status(500).json({ message: 'An error occurred during signup', error });
-  }
-});
+// Local login and signup have been removed for security reasons.
+// Users must authenticate via Google OAuth2.0.
 
 /*
   This route triggers the Google sign-in/sign-up flow. 
@@ -141,7 +63,8 @@ router.get('/google/callback', passport.authenticate('google', { session: false 
     const redirectUrl = `${baseFrontendUrl}${separator}accessToken=${encodeURIComponent(authToken)}`;
     return res.redirect(redirectUrl);
   } catch (error) {
-    return res.status(500).json({ message: 'An error occurred during authentication', error });
+    console.error('Google callback error:', error);
+    return res.status(500).json({ message: 'An error occurred during authentication' });
   }
 });
 

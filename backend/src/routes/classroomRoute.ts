@@ -203,9 +203,9 @@ router.get('/courses', requireJwt, async (req: Request, res: Response) => {
         message: error.message,
       });
     }
+    console.error('Failed to fetch courses:', error);
     return res.status(500).json({
       message: 'Failed to fetch Google Classroom courses.',
-      error,
     });
   }
 });
@@ -303,9 +303,9 @@ router.get('/coursework/notCreated/:courseId',requireJwt, async (req: Request, r
         message: error.message,
       });
     }
+    console.error('Failed to fetch notCreated coursework:', error);
     return res.status(500).json({
       message: 'Failed to fetch Google Classroom course work.',
-      error,
     });
   }
 });
@@ -368,9 +368,9 @@ router.get('/coursework/created/:courseId',requireJwt, async (req: Request, res:
         message: error.message,
       });
     }
+    console.error('Failed to fetch created coursework:', error);
     return res.status(500).json({
       message: 'Failed to fetch Google Classroom course work.',
-      error,
     });
   }
 });
@@ -504,12 +504,10 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
       });
     }
 
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     console.error('Submissions grading route failed:', error);
 
     return res.status(500).json({
       message: 'Failed to fetch and grade Google Classroom student submissions.',
-      error: errorMessage,
     });
   }
 });
@@ -555,10 +553,9 @@ router.get('/coursework/:courseId/:courseWorkId/submissions/jobs/:jobId', requir
       finishedAt: finishedAtIso,
     });
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    console.error('Failed to fetch job status:', error);
     return res.status(500).json({
       message: 'Failed to fetch job status.',
-      error: errorMessage,
     });
   }
 });
@@ -623,12 +620,10 @@ router.get('/dashboard/:courseId/:courseWorkId',requireJwt, async (req: Request,
       results,
     });
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     console.error('Dashboard fetch failed:', error);
 
     return res.status(500).json({
       message: 'Failed to fetch dashboard data.',
-      error: errorMessage,
     });
   }
 })
@@ -715,12 +710,10 @@ router.post('/createCoursework/:courseId', requireJwt,upload, async (req: Reques
       });
     }
 
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     console.error('Create coursework failed:', error);
 
     return res.status(500).json({
       message: 'Failed to create coursework.',
-      error: errorMessage,
     });
   } finally {
     if (req.file?.path) {
@@ -833,10 +826,9 @@ router.patch('/coursework/:courseId/:courseWorkId/submissions/marks', requireJwt
       });
     }
 
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    console.error('Failed to update student submission marks:', error);
     return res.status(500).json({
       message: 'Failed to update student submission marks from DB.',
-      error: errorMessage,
     });
   }
 });

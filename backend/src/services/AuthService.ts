@@ -15,7 +15,10 @@ export interface AuthResponse {
  * @returns JWT token string
  */
 export function generateToken(payload: GoogleCallbackPayload): string {
-  const secret = process.env.JWT_SECRET || 'secret-test';
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error('JWT_SECRET environment variable is required.');
+  }
   const token = jwt.sign(payload, secret, {
     expiresIn: (process.env.JWT_EXPIRY || '7d') as string | number,
   } as any);

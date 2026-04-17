@@ -67,7 +67,7 @@ export async function createRazorpayOrder(input: RazorpayOrderInput): Promise<Ra
 export function verifyRazorpayWebhookSignature(rawBody: Buffer, signature: string): boolean {
   const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
   if (!secret) {
-    throw new Error('RAZORPAY_WEBHOOK_SECRET is missing.');
+    throw new Error('RAZORPAY_WEBHOOK_SECRET is missing. Set it in your environment variables.');
   }
 
   const expected = crypto
@@ -75,5 +75,13 @@ export function verifyRazorpayWebhookSignature(rawBody: Buffer, signature: strin
     .update(rawBody)
     .digest('hex');
 
-  return expected === signature;
+  // Use timing-safe comparison to prevent timing side-channel attacks
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const signatureBuf = Buffer.from(signature, 'utf8');
+
+  if (expectedBuf.length !== signatureBuf.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(expectedBuf, signatureBuf);
 }

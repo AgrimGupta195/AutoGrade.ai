@@ -95,18 +95,20 @@ export async function debitWallet(input: WalletMutationInput): Promise<number> {
     }
   }
 
-  const user = await User.findById(input.userId);
-  if (!user) {
-    throw new WalletError(404, 'User not found for wallet debit.');
-  }
+  const updatedUser = await User.findOneAndUpdate(
+    { _id: input.userId, walletBalanceInr: { $gte: amount } },
+    { $inc: { walletBalanceInr: -amount } },
+    { new: true }
+  );
 
-  const currentBalance = Number((user as any).walletBalanceInr || 0);
-  if (currentBalance < amount) {
+  if (!updatedUser) {
+    // Determine if it was a user not found or insufficient balance
+    const userExists = await User.findById(input.userId);
+    if (!userExists) {
+      throw new WalletError(404, 'User not found for wallet debit.');
+    }
     throw new WalletError(402, 'Insufficient wallet balance.');
   }
-
-  (user as any).walletBalanceInr = Math.round((currentBalance - amount) * 100) / 100;
-  await user.save();
 
   await walletTransactionModel.create({
     userId: input.userId,
@@ -117,5 +119,5 @@ export async function debitWallet(input: WalletMutationInput): Promise<number> {
     metadata: input.metadata,
   });
 
-  return Number((user as any).walletBalanceInr || 0);
+  return Number((updatedUser as any).walletBalanceInr || 0);
 }

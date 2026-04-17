@@ -40,10 +40,10 @@ export const gradingQueue = new Queue<GradingJobPayload>(GRADING_QUEUE_NAME, {
   defaultJobOptions: {
     removeOnComplete: 100,
     removeOnFail: 200,
-    attempts: 2,
+    attempts: 4,
     backoff: {
       type: 'exponential',
-      delay: 3000,
+      delay: 5000,
     },
   },
 });

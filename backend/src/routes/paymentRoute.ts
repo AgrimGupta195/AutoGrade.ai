@@ -2,6 +2,8 @@ import { Request, Response, Router } from 'express';
 import crypto from 'crypto';
 import requireJwt from '../middlewares/requireJwt';
 import type { User } from '../database/models/userModel';
+import { z } from 'zod';
+import { validate } from '../middlewares/validateRequest';
 import paymentOrderModel from '../database/models/paymentOrderModel';
 import paymentWebhookEventModel from '../database/models/paymentWebhookEventModel';
 import { calculateSpendWithProfit, inrToPaise } from '../services/billingService';
@@ -31,7 +33,16 @@ function parseOptionalNumeric(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-router.post('/razorpay/order', requireJwt, async (req: Request, res: Response) => {
+const razorpayOrderSchema = z.object({
+  rechargeAmountInr: z.union([z.string(), z.number()]).optional().transform(val => Number(val) || undefined),
+  geminiInputTokens: z.union([z.string(), z.number()]).optional().transform(val => Number(val) || 0),
+  geminiOutputTokens: z.union([z.string(), z.number()]).optional().transform(val => Number(val) || 0),
+  ocrPages: z.union([z.string(), z.number()]).optional().transform(val => Number(val) || 0),
+  gcsStorageGb: z.union([z.string(), z.number()]).optional().transform(val => Number(val) || 0),
+  gcsEgressGb: z.union([z.string(), z.number()]).optional().transform(val => Number(val) || 0),
+});
+
+router.post('/razorpay/order', requireJwt, validate(razorpayOrderSchema), async (req: Request, res: Response) => {
   try {
     const user = req.user as User;
     const idempotencyKey = normalizeIdempotencyKey(req.header('x-idempotency-key'));
@@ -67,15 +78,14 @@ router.post('/razorpay/order', requireJwt, async (req: Request, res: Response) =
       }
     }
     const {
-      rechargeAmountInr,
+      rechargeAmountInr: requestedRechargeAmountInr,
       geminiInputTokens,
       geminiOutputTokens,
       ocrPages,
       gcsStorageGb,
       gcsEgressGb,
-    } = req.body as Record<string, unknown>;
+    } = req.body as z.infer<typeof razorpayOrderSchema>;
 
-    const requestedRechargeAmountInr = parseOptionalNumeric(rechargeAmountInr);
     const isWalletRecharge = requestedRechargeAmountInr !== undefined && requestedRechargeAmountInr > 0;
 
     if (isWalletRecharge && Number(requestedRechargeAmountInr) < 100) {
@@ -187,7 +197,6 @@ router.post('/razorpay/order', requireJwt, async (req: Request, res: Response) =
     });
     return res.status(500).json({
       message: 'Failed to create Razorpay order.',
-      error: errorMessage,
     });
   }
 });
@@ -231,7 +240,23 @@ router.post('/razorpay/webhook', async (req: Request, res: Response) => {
 
     if (event === 'payment.captured') {
       const existingOrder = await paymentOrderModel.findOne({ razorpayOrderId: orderId }).lean();
-      if (shouldIgnoreDuplicateCapture(event, existingOrder?.status as any)) {
+      if (!existingOrder) {
+        return res.status(404).json({ message: 'Payment order not found for webhook order_id.' });
+      }
+
+      if (existingOrder.orderType === 'wallet_recharge') {
+        await creditWallet({
+          userId: String(existingOrder.userId),
+          amountInr: Number(existingOrder.amountInr || 0),
+          reason: 'wallet_recharge',
+          referenceId: orderId,
+          metadata: {
+            paymentId,
+          },
+        });
+      }
+
+      if (shouldIgnoreDuplicateCapture(event, existingOrder.status as any)) {
         await paymentWebhookEventModel.create({
           eventId,
           signature,
@@ -245,10 +270,6 @@ router.post('/razorpay/webhook', async (req: Request, res: Response) => {
         return res.status(200).json({ message: 'Order already paid. Duplicate capture ignored.' });
       }
 
-      if (!existingOrder) {
-        return res.status(404).json({ message: 'Payment order not found for webhook order_id.' });
-      }
-
       await paymentOrderModel.updateOne(
         { razorpayOrderId: orderId },
         {
@@ -260,18 +281,6 @@ router.post('/razorpay/webhook', async (req: Request, res: Response) => {
           },
         }
       );
-
-      if (existingOrder.orderType === 'wallet_recharge') {
-        await creditWallet({
-          userId: String(existingOrder.userId),
-          amountInr: Number(existingOrder.amountInr || 0),
-          reason: 'wallet_recharge',
-          referenceId: orderId,
-          metadata: {
-            paymentId,
-          },
-        });
-      }
     } else if (event === 'payment.failed') {
       await paymentOrderModel.updateOne(
         { razorpayOrderId: orderId },
@@ -318,7 +327,6 @@ router.post('/razorpay/webhook', async (req: Request, res: Response) => {
     });
     return res.status(500).json({
       message: 'Failed to process Razorpay webhook.',
-      error: errorMessage,
     });
   }
 });
