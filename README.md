@@ -175,13 +175,40 @@ Behavior:
 - Recharge orders are marked as `wallet_recharge` and are credited to the user wallet after `payment.captured`.
 - Profit margin is fixed at **30%** server-side and cannot be overridden by the client. To change, set `BILLING_PROFIT_MARGIN_PERCENT` env var.
 
-2. `POST /api/payments/razorpay/webhook` (Public, Razorpay only)
-Purpose: Process payment success/failure events from Razorpay.
+2. `POST /api/payments/razorpay/verify` (Protected)
+Purpose: **Verify payment and credit wallet** after user completes Razorpay checkout on the frontend.
+Body:
+```json
+{
+  "razorpay_order_id": "order_xxxxx",
+  "razorpay_payment_id": "pay_xxxxx",
+  "razorpay_signature": "hex_signature"
+}
+```
+Behavior:
+- Verifies the Razorpay payment signature (HMAC of `order_id|payment_id` with key secret).
+- Credits the payment amount to the user's wallet balance.
+- Marks the payment order as `paid`.
+- Idempotent: calling again for an already-paid order returns success without double-crediting.
+Response (success):
+```json
+{
+  "message": "Payment verified and wallet updated.",
+  "orderId": "order_xxxxx",
+  "paymentId": "pay_xxxxx",
+  "status": "paid",
+  "amountInr": 500,
+  "walletBalanceInr": 500
+}
+```
+
+3. `POST /api/payments/razorpay/webhook` (Public, Razorpay only)
+Purpose: Process payment success/failure events from Razorpay (backup/async).
 Security:
 - Verifies `x-razorpay-signature`.
 - Deduplicates events using `x-razorpay-event-id` (replay protection).
 - Ignores duplicate `payment.captured` for already-paid orders.
-- Credits wallet balance for successful wallet recharge orders.
+- Credits wallet balance for successful payment orders.
 
 Observability:
 - Structured payment logs are emitted for order creation/webhook success/failure.
@@ -210,8 +237,9 @@ Observability:
 2. Store token in memory/localStorage.
 3. Add `Authorization: Bearer <token>` to protected requests.
 4. Check wallet balance with `GET /api/user/wallet/balance` before starting a grading job.
-5. Recharge wallet with `POST /api/payments/razorpay/order` using `rechargeAmountInr`, then complete payment in Razorpay checkout.
-6. For long-running grading, call submissions route once, then poll job status route.
+5. Recharge wallet with `POST /api/payments/razorpay/order` using `rechargeAmountInr`, then open Razorpay checkout.
+6. **After checkout success, call `POST /api/payments/razorpay/verify`** with `razorpay_order_id`, `razorpay_payment_id`, and `razorpay_signature` to verify payment and credit wallet.
+7. For long-running grading, call submissions route once, then poll job status route.
 
 ## Minimal Fetch Example
 
