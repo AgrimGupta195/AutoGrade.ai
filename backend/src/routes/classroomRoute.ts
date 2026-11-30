@@ -8,6 +8,7 @@ import { gradingQueue } from '../queue/gradingQueue';
 import { uploadToGCS } from '../utils/gcs';
 import resultModel from '../database/models/resultModel';
 import courseWorkModel from '../database/models/courseWorkModel';
+import { WalletError, creditWallet, debitWallet } from '../services/walletService';
 
 const router = Router();
 
@@ -113,7 +114,6 @@ async function countPendingCopiesForCoursework(user: User, courseId: string, cou
       .map((item) => String(item.studentId))
   );
 
-  const classroom = getClassroomClient(user);
   let pendingCopies = 0;
 
   for (const row of attachmentRows) {
@@ -188,6 +188,7 @@ router.get('/courses', requireJwt, async (req: Request, res: Response) => {
         pageSize,
         pageToken,
         courseStates: ['ACTIVE'],
+        teacherId: 'me',
       });
 
       courses.push(...(response.data.courses || []));
@@ -245,58 +246,71 @@ router.get('/courses', requireJwt, async (req: Request, res: Response) => {
 //     });
 //   }
 // });
-router.get('/coursework/notCreated/:courseId',requireJwt, async (req: Request, res: Response) => {
-  try {
-    const user = req.user as User;
-    const courseId = req.params.courseId;
-    const classroom = getClassroomClient(user);
-    const storedCourseWork = await courseWorkModel.find({
+async function fetchCourseworkBySyncState(
+  user: User,
+  req: Request,
+  includeStored: boolean
+): Promise<any[]> {
+  const courseId = String(req.params.courseId);
+  const classroom = getClassroomClient(user);
+  const storedCourseWork = await courseWorkModel
+    .find({
       courseId,
       googleId: user.googleId,
-    }).lean();
-    const storedCourseWorkIds = new Set(storedCourseWork.map((item) => String(item.courseWorkId)));
+    })
+    .lean();
+  const storedCourseWorkIds = new Set(storedCourseWork.map((item) => String(item.courseWorkId)));
 
-    if (storedCourseWorkIds.size === 0) {
-      return res.status(200).json({
-        courseWork: [],
-      });
-    }
+  if (includeStored && storedCourseWorkIds.size === 0) {
+    return [];
+  }
 
-    const courseWorkStatesQuery = req.query.courseWorkStates;
-    const courseWorkStates = Array.isArray(courseWorkStatesQuery)
-      ? courseWorkStatesQuery
-      : typeof courseWorkStatesQuery === 'string'
-      ? courseWorkStatesQuery.split(',').map((s) => s.trim()).filter(Boolean)
-      : undefined;
+  const courseWorkStatesQuery = req.query.courseWorkStates;
+  const courseWorkStates = Array.isArray(courseWorkStatesQuery)
+    ? courseWorkStatesQuery
+    : typeof courseWorkStatesQuery === 'string'
+    ? courseWorkStatesQuery.split(',').map((s) => s.trim()).filter(Boolean)
+    : undefined;
 
-    const queryParams: any = {
-      courseId,
-    };
+  const queryParams: any = {
+    courseId,
+  };
 
-    if (req.query.orderBy) {
-      queryParams.orderBy = req.query.orderBy;
-    }
-    if (courseWorkStates && courseWorkStates.length > 0) {
-      queryParams.courseWorkStates = courseWorkStates;
-    }
-    if (req.query.previewVersion) {
-      queryParams.previewVersion = req.query.previewVersion;
-    }
+  if (req.query.orderBy) {
+    queryParams.orderBy = req.query.orderBy;
+  }
+  if (courseWorkStates && courseWorkStates.length > 0) {
+    queryParams.courseWorkStates = courseWorkStates;
+  }
+  if (req.query.previewVersion) {
+    queryParams.previewVersion = req.query.previewVersion;
+  }
 
-    const courseWork: any[] = [];
-    let pageToken: string | undefined;
+  const courseWork: any[] = [];
+  let pageToken: string | undefined;
 
-    do {
-      queryParams.pageToken = pageToken;
-      const response = await classroom.courses.courseWork.list(queryParams as any);
-      const classroomCourseWork = ((response as any).data.courseWork || []) as any[];
-      courseWork.push(...classroomCourseWork.filter((item) => item?.id && !storedCourseWorkIds.has(String(item.id))));
-      pageToken = (response as any).data.nextPageToken || undefined;
-    } while (pageToken);
+  do {
+    queryParams.pageToken = pageToken;
+    const response = await classroom.courses.courseWork.list(queryParams as any);
+    const classroomCourseWork = ((response as any).data.courseWork || []) as any[];
+    courseWork.push(
+      ...classroomCourseWork.filter((item) => {
+        if (!item?.id) return false;
+        const isStored = storedCourseWorkIds.has(String(item.id));
+        return includeStored ? isStored : !isStored;
+      })
+    );
+    pageToken = (response as any).data.nextPageToken || undefined;
+  } while (pageToken);
 
-    return res.status(200).json({
-      courseWork,
-    });
+  return courseWork;
+}
+
+router.get('/coursework/notCreated/:courseId', requireJwt, async (req: Request, res: Response) => {
+  try {
+    const user = req.user as User;
+    const courseWork = await fetchCourseworkBySyncState(user, req, false);
+    return res.status(200).json({ courseWork });
   } catch (error) {
     if (error instanceof GoogleAuthError) {
       return res.status(error.code).json({
@@ -310,58 +324,11 @@ router.get('/coursework/notCreated/:courseId',requireJwt, async (req: Request, r
   }
 });
 
-router.get('/coursework/created/:courseId',requireJwt, async (req: Request, res: Response) => {
+router.get('/coursework/created/:courseId', requireJwt, async (req: Request, res: Response) => {
   try {
     const user = req.user as User;
-    const courseId = req.params.courseId;
-    const classroom = getClassroomClient(user);
-    const storedCourseWork = await courseWorkModel.find({
-      courseId,
-      googleId: user.googleId,
-    }).lean();
-    const storedCourseWorkIds = new Set(storedCourseWork.map((item) => String(item.courseWorkId)));
-
-    if (storedCourseWorkIds.size === 0) {
-      return res.status(200).json({
-        courseWork: [],
-      });
-    }
-
-    const courseWorkStatesQuery = req.query.courseWorkStates;
-    const courseWorkStates = Array.isArray(courseWorkStatesQuery)
-      ? courseWorkStatesQuery
-      : typeof courseWorkStatesQuery === 'string'
-      ? courseWorkStatesQuery.split(',').map((s) => s.trim()).filter(Boolean)
-      : undefined;
-
-    const queryParams: any = {
-      courseId,
-    };
-
-    if (req.query.orderBy) {
-      queryParams.orderBy = req.query.orderBy;
-    }
-    if (courseWorkStates && courseWorkStates.length > 0) {
-      queryParams.courseWorkStates = courseWorkStates;
-    }
-    if (req.query.previewVersion) {
-      queryParams.previewVersion = req.query.previewVersion;
-    }
-
-    const courseWork: any[] = [];
-    let pageToken: string | undefined;
-
-    do {
-      queryParams.pageToken = pageToken;
-      const response = await classroom.courses.courseWork.list(queryParams as any);
-      const classroomCourseWork = ((response as any).data.courseWork || []) as any[];
-      courseWork.push(...classroomCourseWork.filter((item) => item?.id && storedCourseWorkIds.has(String(item.id))));
-      pageToken = (response as any).data.nextPageToken || undefined;
-    } while (pageToken);
-
-    return res.status(200).json({
-      courseWork,
-    });
+    const courseWork = await fetchCourseworkBySyncState(user, req, true);
+    return res.status(200).json({ courseWork });
   } catch (error) {
     if (error instanceof GoogleAuthError) {
       return res.status(error.code).json({
@@ -411,20 +378,42 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
     const freeCopiesToConsume = Math.min(remainingFreeCopies, requestedCopies);
     const paidCopiesToConsume = Math.max(0, requestedCopies - freeCopiesToConsume);
     const requiredWalletInr = Math.round(paidCopiesToConsume * paidCopyCostInr * 100) / 100;
-    const walletBalanceInr = Number((user as any).walletBalanceInr || 0);
+    const initialWalletBalanceInr = Number((user as any).walletBalanceInr || 0);
 
-    if (requiredWalletInr > walletBalanceInr) {
-      return res.status(402).json({
-        message: 'Insufficient wallet balance. Please recharge to continue grading remaining copies.',
-        freeCopiesLimit,
-        usedFreeCopies,
-        remainingFreeCopies,
-        requestedCopies,
-        paidCopiesToConsume,
-        paidCopyCostInr,
-        requiredWalletInr,
-        walletBalanceInr,
-      });
+    let walletBalanceInr = initialWalletBalanceInr;
+    let chargedWalletInr = 0;
+
+    if (requiredWalletInr > 0) {
+      try {
+        walletBalanceInr = await debitWallet({
+          userId: String(user.id),
+          amountInr: requiredWalletInr,
+          reason: 'grading_usage',
+          referenceId: requestId,
+          metadata: {
+            courseId: safeCourseId,
+            courseWorkId: safeCourseWorkId,
+            paidCopiesToConsume,
+            paidCopyCostInr,
+          },
+        });
+        chargedWalletInr = requiredWalletInr;
+      } catch (walletError) {
+        if (walletError instanceof WalletError && walletError.code === 402) {
+          return res.status(402).json({
+            message: 'Insufficient wallet balance. Please recharge to continue grading remaining copies.',
+            freeCopiesLimit,
+            usedFreeCopies,
+            remainingFreeCopies,
+            requestedCopies,
+            paidCopiesToConsume,
+            paidCopyCostInr,
+            requiredWalletInr,
+            walletBalanceInr: initialWalletBalanceInr,
+          });
+        }
+        throw walletError;
+      }
     }
 
     const createdAtIso = toIsoOrNull(user.createdAt) || new Date().toISOString();
@@ -443,35 +432,56 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
       }
     }
 
-    const job = await gradingQueue.add('grade-coursework-submissions', {
-      user: {
-        id: String(user.id),
-        googleId: user.googleId,
-        email: user.email,
-        fullName: user.fullName,
-        googleAccessToken: user.googleAccessToken,
-        googleRefreshToken: user.googleRefreshToken,
-        jwtSecureCode: user.jwtSecureCode,
-        createdAt: createdAtIso,
-        updatedAt: updatedAtIso,
-      },
-      courseId: safeCourseId,
-      courseWorkId: safeCourseWorkId,
-      driveId,
-      rubricContext,
-      strictness,
-      maxScore,
-      referenceFileUrl,
-      billing: {
-        freeCopiesAtStart: freeCopiesToConsume,
-        costPerCopyInr: paidCopyCostInr,
-      },
-      debug: {
-        requestId,
-        enqueuedAt: new Date().toISOString(),
-        initiatedBy: user.email,
-      },
-    });
+    let job;
+    try {
+      job = await gradingQueue.add('grade-coursework-submissions', {
+        user: {
+          id: String(user.id),
+          googleId: user.googleId,
+          email: user.email,
+          fullName: user.fullName,
+          googleAccessToken: user.googleAccessToken,
+          googleRefreshToken: user.googleRefreshToken,
+          jwtSecureCode: user.jwtSecureCode,
+          createdAt: createdAtIso,
+          updatedAt: updatedAtIso,
+        },
+        courseId: safeCourseId,
+        courseWorkId: safeCourseWorkId,
+        driveId,
+        rubricContext,
+        strictness,
+        maxScore,
+        referenceFileUrl,
+        billing: {
+          freeCopiesAtStart: freeCopiesToConsume,
+          paidCopiesAtStart: paidCopiesToConsume,
+          chargedWalletInr,
+          costPerCopyInr: paidCopyCostInr,
+        },
+        debug: {
+          requestId,
+          enqueuedAt: new Date().toISOString(),
+          initiatedBy: user.email,
+        },
+      });
+    } catch (queueError) {
+      if (chargedWalletInr > 0) {
+        await creditWallet({
+          userId: String(user.id),
+          amountInr: chargedWalletInr,
+          reason: 'grading_refund',
+          referenceId: `${requestId}:queue_rollback`,
+          metadata: {
+            courseId: safeCourseId,
+            courseWorkId: safeCourseWorkId,
+          },
+        }).catch((refundError) => {
+          console.error('Failed to refund wallet after queue error:', refundError);
+        });
+      }
+      throw queueError;
+    }
 
     console.log('[GradingJob] queued', {
       requestId,
@@ -509,6 +519,12 @@ router.post('/coursework/:courseId/:courseWorkId/submissions', requireJwt, uploa
     return res.status(500).json({
       message: 'Failed to fetch and grade Google Classroom student submissions.',
     });
+  } finally {
+    if (req.file?.path) {
+      await fs.promises.unlink(req.file.path).catch(() => {
+        // Ignore cleanup errors for temp upload files.
+      });
+    }
   }
 });
 
@@ -733,7 +749,11 @@ router.patch('/coursework/:courseId/:courseWorkId/submissions/marks', requireJwt
     const courseWorkId = String(req.params.courseWorkId);
     const previewVersion = typeof req.query.previewVersion === 'string' ? req.query.previewVersion : undefined;
 
-    const results = await resultModel.find({ courseWorkId }).lean();
+    const results = await resultModel.find({
+      courseWorkId,
+      googleId: user.googleId,
+      status: 'completed',
+    }).lean();
     if (!results.length) {
       return res.status(404).json({
         message: 'No graded results found in DB for this coursework.',

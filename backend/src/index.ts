@@ -110,6 +110,8 @@ app.use('/api/payments', paymentLimiter, paymentRoute);
 // simple frontend page to test auth + protected endpoints (dev only)
 if (process.env.NODE_ENV !== 'production') {
   app.get('/test', (req: Request, res: Response) => {
+    // Allow inline test console script and Razorpay checkout SDK on the dev-only test page
+    res.removeHeader('Content-Security-Policy');
     return res.sendFile(path.join(process.cwd(), 'src', 'public', 'test.html'));
   });
 }

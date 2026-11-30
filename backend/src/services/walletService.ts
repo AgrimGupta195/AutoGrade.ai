@@ -107,16 +107,24 @@ export async function debitWallet(input: WalletMutationInput): Promise<number> {
     throw new WalletError(400, 'Debit amount must be greater than zero.');
   }
 
+  // Insert the ledger row first when referenceId is provided so concurrent
+  // retries with the same referenceId cannot double-debit the wallet.
+  let createdTx: any;
   if (input.referenceId) {
-    const existing = await walletTransactionModel.findOne({
-      userId: input.userId,
-      type: 'debit',
-      reason: input.reason,
-      referenceId: input.referenceId,
-    }).lean();
-
-    if (existing) {
-      return getWalletBalance(input.userId);
+    try {
+      createdTx = await walletTransactionModel.create({
+        userId: input.userId,
+        type: 'debit',
+        amountInr: amount,
+        reason: input.reason,
+        referenceId: input.referenceId,
+        metadata: input.metadata,
+      });
+    } catch (error: any) {
+      if (error?.code === 11000) {
+        return getWalletBalance(input.userId);
+      }
+      throw error;
     }
   }
 
@@ -127,7 +135,9 @@ export async function debitWallet(input: WalletMutationInput): Promise<number> {
   );
 
   if (!updatedUser) {
-    // Determine if it was a user not found or insufficient balance
+    if (createdTx?._id) {
+      await walletTransactionModel.deleteOne({ _id: createdTx._id });
+    }
     const userExists = await User.findById(input.userId);
     if (!userExists) {
       throw new WalletError(404, 'User not found for wallet debit.');
@@ -135,14 +145,16 @@ export async function debitWallet(input: WalletMutationInput): Promise<number> {
     throw new WalletError(402, 'Insufficient wallet balance.');
   }
 
-  await walletTransactionModel.create({
-    userId: input.userId,
-    type: 'debit',
-    amountInr: amount,
-    reason: input.reason,
-    referenceId: input.referenceId,
-    metadata: input.metadata,
-  });
+  if (!createdTx) {
+    await walletTransactionModel.create({
+      userId: input.userId,
+      type: 'debit',
+      amountInr: amount,
+      reason: input.reason,
+      referenceId: input.referenceId,
+      metadata: input.metadata,
+    });
+  }
 
   return Number((updatedUser as any).walletBalanceInr || 0);
 }
