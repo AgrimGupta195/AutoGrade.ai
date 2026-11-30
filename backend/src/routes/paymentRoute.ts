@@ -15,7 +15,7 @@ import {
 } from '../services/paymentIdempotencyService';
 import { createRazorpayOrder, verifyRazorpayPaymentSignature, verifyRazorpayWebhookSignature } from '../services/razorpayService';
 import { emitAlert, logEvent } from '../utils/observability';
-import { creditWallet } from '../services/walletService';
+import { creditWallet, getWalletBalance } from '../services/walletService';
 
 const router = Router();
 
@@ -34,7 +34,11 @@ function parseOptionalNumeric(value: unknown): number | undefined {
 }
 
 const razorpayOrderSchema = z.object({
-  rechargeAmountInr: z.union([z.string(), z.number()]).optional().transform(val => Number(val) || undefined),
+  rechargeAmountInr: z
+    .preprocess(
+      (val) => (val === '' || val === null || val === undefined ? undefined : Number(val)),
+      z.number().finite().optional()
+    ),
   geminiInputTokens: z.union([z.string(), z.number()]).optional().transform(val => Number(val) || 0),
   geminiOutputTokens: z.union([z.string(), z.number()]).optional().transform(val => Number(val) || 0),
   ocrPages: z.union([z.string(), z.number()]).optional().transform(val => Number(val) || 0),
@@ -86,7 +90,7 @@ router.post('/razorpay/order', requireJwt, validate(razorpayOrderSchema), async 
       gcsEgressGb,
     } = req.body as z.infer<typeof razorpayOrderSchema>;
 
-    const isWalletRecharge = requestedRechargeAmountInr !== undefined && requestedRechargeAmountInr > 0;
+    const isWalletRecharge = requestedRechargeAmountInr !== undefined;
 
     if (isWalletRecharge && Number(requestedRechargeAmountInr) < 100) {
       return res.status(400).json({
@@ -295,7 +299,7 @@ router.post('/razorpay/webhook', async (req: Request, res: Response) => {
       );
     } else if (event === 'payment.failed') {
       await paymentOrderModel.updateOne(
-        { razorpayOrderId: orderId },
+        { razorpayOrderId: orderId, status: { $ne: 'paid' } },
         {
           $set: {
             status: 'failed',
@@ -386,6 +390,7 @@ router.post('/razorpay/verify', requireJwt, validate(verifyPaymentSchema), async
 
     // 3. If already paid, return current status (idempotent)
     if (existingOrder.status === 'paid') {
+      const walletBalanceInr = await getWalletBalance(String(user.id));
       logEvent('info', 'Payment already verified and wallet credited.', {
         userId: String(user.id),
         razorpay_order_id,
@@ -396,6 +401,7 @@ router.post('/razorpay/verify', requireJwt, validate(verifyPaymentSchema), async
         paymentId: razorpay_payment_id,
         status: 'paid',
         amountInr: existingOrder.amountInr,
+        walletBalanceInr,
       });
     }
 

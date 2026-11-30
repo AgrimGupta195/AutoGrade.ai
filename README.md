@@ -3,10 +3,8 @@
 ## Auth Model
 
 - Protected endpoints require header: `Authorization: Bearer <authToken>`
-- You can get `authToken` from:
-1. `POST /api/auth/login`
-2. `POST /api/auth/signup`
-3. Google OAuth callback redirect query (`?accessToken=...`)
+- Authentication is Google OAuth 2.0 only (`GET /api/auth/google` or `GET /api/auth/google/signup`).
+- After login, Google redirects to `GET /api/auth/google/callback`, which issues `authToken` via redirect query (`?accessToken=...`).
 
 ## Route List (Frontend Reference)
 
@@ -23,33 +21,13 @@ Purpose: Backend-served HTML test console.
 
 ### Auth Routes
 
-1. `POST /api/auth/login`
-Body:
-```json
-{
-  "email": "teacher@example.com",
-  "fullName": "Teacher Name"
-}
-```
-Purpose: Local login with auto-signup fallback.
+1. `GET /api/auth/google`
+Purpose: Start Google OAuth login. (In non-production, `?redirect=test` redirects back to `/test?accessToken=...`.)
 
-2. `POST /api/auth/signup`
-Body:
-```json
-{
-  "email": "teacher@example.com",
-  "fullName": "Teacher Name"
-}
-```
-Purpose: Local account creation.
-
-3. `GET /api/auth/google`
-Purpose: Start Google OAuth login.
-
-4. `GET /api/auth/google/signup`
+2. `GET /api/auth/google/signup`
 Purpose: Start Google OAuth signup flow.
 
-5. `GET /api/auth/google/callback`
+3. `GET /api/auth/google/callback`
 Purpose: OAuth callback endpoint. Frontend usually does not call this directly.
 
 ### User Routes (Protected)
@@ -216,14 +194,13 @@ Observability:
 1. **Gate Test-Only Drive Endpoints**: Routes `/api/drive/download/:fileId`, `/api/drive/process/:fileId`, `/api/drive/gcs/test`, `/api/drive/extract/local` are test utilities. Either remove them or gate behind `NODE_ENV !== 'production'` check.
 2. **Security Middleware Added**: `helmet` and `express-rate-limit` are now applied across auth/payment/grading routes. Tune limits per traffic profile.
 3. **Payment Replay + Idempotency Added**: webhook replay protection and duplicate capture handling are implemented; clients should send `x-idempotency-key` for order creation retries.
-4. **Review Auto-Signup**: The `/api/auth/login` endpoint auto-creates users if not found. Ensure this matches your intended onboarding flow.
-5. **Observability Alerts**: set `ALERT_WEBHOOK_URL` to receive payment failure/webhook processing failure alerts.
-6. **Wallet Billing Behavior**: grading now consumes wallet balance automatically during processing; if the wallet is low, users should recharge first.
-7. **Resume Behavior**: grading resumes only when user triggers submissions endpoint again; payment capture does not auto-start grading.
+4. **Observability Alerts**: set `ALERT_WEBHOOK_URL` to receive payment failure/webhook processing failure alerts.
+5. **Wallet Billing Behavior**: grading reserves/debits wallet balance up front and refunds unused/failed copies on completion; if the wallet is low, users should recharge first.
+6. **Resume Behavior**: grading resumes only when user triggers submissions endpoint again; payment capture does not auto-start grading.
 
 ## Quick Frontend Usage Pattern
 
-1. Login/signup to obtain `authToken`.
+1. Redirect user to `GET /api/auth/google` to obtain `authToken` from the callback `?accessToken=...`.
 2. Store token in memory/localStorage.
 3. Add `Authorization: Bearer <token>` to protected requests.
 4. Check wallet balance with `GET /api/user/wallet/balance` before starting a grading job.
@@ -236,13 +213,8 @@ Observability:
 ```js
 const BASE = import.meta.env.VITE_BACKEND_URL;
 
-async function login(email, fullName) {
-	const res = await fetch(`${BASE}/api/auth/login`, {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ email, fullName }),
-	});
-	return res.json();
+function startGoogleLogin() {
+	window.location.href = `${BASE}/api/auth/google`;
 }
 
 async function getUser(token) {

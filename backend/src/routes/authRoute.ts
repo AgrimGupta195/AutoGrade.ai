@@ -37,7 +37,17 @@ const GOOGLE_AUTH_OPTIONS = {
   Google accounts page to log in with their Google account.
 */
 // Google OAuth2.0 route
-router.get('/google', passport.authenticate('google', GOOGLE_AUTH_OPTIONS));
+router.get('/google', (req, res, next) => {
+  const state =
+    req.query.redirect === 'test' && process.env.NODE_ENV !== 'production'
+      ? 'test'
+      : undefined;
+
+  return passport.authenticate('google', {
+    ...GOOGLE_AUTH_OPTIONS,
+    ...(state ? { state } : {}),
+  })(req, res, next);
+});
 
 // Google signup route (same OAuth flow, explicit endpoint for frontend)
 router.get('/google/signup', passport.authenticate('google', GOOGLE_AUTH_OPTIONS));
@@ -57,8 +67,12 @@ router.get('/google/callback', passport.authenticate('google', { session: false 
     // handle the google callback, generate auth token
     const { authToken } = AuthService.handleGoogleCallback({ id: user.id, jwtSecureCode: user.jwtSecureCode });
 
-    // redirect to frontend with the accessToken as query param
-    const baseFrontendUrl = process.env.FE_BASE_URL || `${process.env.BE_BASE_URL || 'http://localhost:3000'}/test`;
+    // redirect to /test when initiated from the dev test console, otherwise to frontend
+    const isTestRedirect = req.query.state === 'test' && process.env.NODE_ENV !== 'production';
+    const localBaseUrl = process.env.BE_BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const baseFrontendUrl = isTestRedirect
+      ? `${localBaseUrl}/test`
+      : process.env.FE_BASE_URL || `${localBaseUrl}/test`;
     const separator = baseFrontendUrl.includes('?') ? '&' : '?';
     const redirectUrl = `${baseFrontendUrl}${separator}accessToken=${encodeURIComponent(authToken)}`;
     return res.redirect(redirectUrl);

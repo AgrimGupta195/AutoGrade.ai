@@ -166,15 +166,15 @@
       <div class="card">
         <h2>Auth</h2>
         <div class="row">
-          <label for="email">Email</label>
+          <label for="email">Email (for Razorpay prefill)</label>
           <input id="email" type="email" placeholder="teacher@example.com" />
         </div>
         <div class="row">
           <label for="fullName">Full Name (optional)</label>
           <input id="fullName" type="text" placeholder="Teacher Name" />
         </div>
-        <button id="loginBtn">Login (Local)</button>
         <button id="googleBtn" type="button">Login With Google</button>
+        <button id="profileBtn" type="button">Check Profile &amp; Wallet</button>
         <div class="token-box" id="tokenBox">Token: not set</div>
       </div>
 
@@ -189,7 +189,9 @@
           <input id="courseWorkId" type="text" placeholder="848843679124" />
         </div>
         <button id="coursesBtn">Get Courses</button>
-        <button id="courseworkBtn">Get Coursework</button>
+        <button id="courseworkBtn">Get Unsynced Coursework</button>
+        <button id="createdCourseworkBtn">Get Created Coursework</button>
+        <button id="dashboardBtn">Get Dashboard</button>
       </div>
 
       <div class="card">
@@ -249,6 +251,7 @@
           <input id="referenceFile" type="file" />
         </div>
         <button id="submitBtn">Run Grading Flow</button>
+        <button id="jobStatusBtn">Check Job Status</button>
         <button id="syncMarksBtn">Sync Marks (PATCH)</button>
       </div>
 
@@ -288,6 +291,7 @@
 
       const state = {
         token: localStorage.getItem("test_auth_token") || "",
+        lastJobId: localStorage.getItem("test_last_job_id") || "",
       };
 
       function setStatus(text, kind) {
@@ -333,46 +337,50 @@
         return payload;
       }
 
-      async function loginLocal() {
-        const email = qs("email").value.trim();
-        const fullName = qs("fullName").value.trim();
-
-        if (!email) {
-          throw new Error("Email is required for local login.");
-        }
-
-        const base = getBaseUrl();
-        const res = await fetch(base + "/api/auth/login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, fullName }),
-        });
-
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data && data.message ? data.message : "Login failed");
-        }
-
-        if (!data.authToken) {
-          throw new Error("authToken missing in login response");
-        }
-
-        state.token = data.authToken;
-        localStorage.setItem("test_auth_token", state.token);
-        refreshTokenUI();
-        return data;
+      async function checkProfile() {
+        return apiFetch("/api/user");
       }
 
       async function getCourses() {
         return apiFetch("/api/classroom/courses");
       }
 
-      async function getCoursework() {
+      async function getCoursework(kind) {
         const courseId = qs("courseId").value.trim();
         if (!courseId) {
           throw new Error("Course ID is required.");
         }
-        return apiFetch("/api/classroom/coursework/" + encodeURIComponent(courseId));
+        return apiFetch("/api/classroom/coursework/" + kind + "/" + encodeURIComponent(courseId));
+      }
+
+      async function getDashboard() {
+        const courseId = qs("courseId").value.trim();
+        const courseWorkId = qs("courseWorkId").value.trim();
+        if (!courseId || !courseWorkId) {
+          throw new Error("Course ID and Coursework ID are required.");
+        }
+        return apiFetch(
+          "/api/classroom/dashboard/" + encodeURIComponent(courseId) + "/" + encodeURIComponent(courseWorkId)
+        );
+      }
+
+      async function checkJobStatus() {
+        const courseId = qs("courseId").value.trim();
+        const courseWorkId = qs("courseWorkId").value.trim();
+        if (!courseId || !courseWorkId) {
+          throw new Error("Course ID and Coursework ID are required.");
+        }
+        if (!state.lastJobId) {
+          throw new Error("No queued jobId recorded yet. Run grading first.");
+        }
+        return apiFetch(
+          "/api/classroom/coursework/" +
+            encodeURIComponent(courseId) +
+            "/" +
+            encodeURIComponent(courseWorkId) +
+            "/submissions/jobs/" +
+            encodeURIComponent(state.lastJobId)
+        );
       }
 
       async function runSubmissions() {
@@ -499,15 +507,33 @@
           theme: {
             color: "#0b63f6",
           },
-          handler: function (response) {
-            setOutput({
-              message: "Payment successful.",
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_signature: response.razorpay_signature,
-              serverOrder: orderResponse,
-            });
-            setStatus("Payment completed. Webhook will mark order paid on server.", "ok");
+          handler: async function (response) {
+            try {
+              setStatus("Verifying payment on server...", "");
+              const verified = await apiFetch("/api/payments/razorpay/verify", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  razorpay_order_id: response.razorpay_order_id,
+                  razorpay_payment_id: response.razorpay_payment_id,
+                  razorpay_signature: response.razorpay_signature,
+                }),
+              });
+              setOutput({
+                verified,
+                serverOrder: orderResponse,
+              });
+              setStatus("Payment verified and wallet credited (Rs " + verified.walletBalanceInr + ").", "ok");
+            } catch (err) {
+              setOutput({
+                message: "Payment succeeded on Razorpay, but server verification failed.",
+                error: err.message,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_signature: response.razorpay_signature,
+              });
+              setStatus(err.message || "Payment verification failed.", "err");
+            }
           },
           modal: {
             ondismiss: function () {
@@ -544,19 +570,19 @@
         );
       }
 
-      qs("loginBtn").addEventListener("click", async function () {
-        try {
-          setStatus("Logging in...", "");
-          const data = await loginLocal();
-          setOutput(data);
-          setStatus("Login successful.", "ok");
-        } catch (err) {
-          setStatus(err.message || "Login failed", "err");
-        }
+      qs("googleBtn").addEventListener("click", function () {
+        window.location.href = getBaseUrl() + "/api/auth/google?redirect=test";
       });
 
-      qs("googleBtn").addEventListener("click", function () {
-        window.location.href = getBaseUrl() + "/api/auth/google";
+      qs("profileBtn").addEventListener("click", async function () {
+        try {
+          setStatus("Fetching user profile and wallet...", "");
+          const data = await checkProfile();
+          setOutput(data);
+          setStatus("Profile loaded.", "ok");
+        } catch (err) {
+          setStatus(err.message || "Failed to fetch profile", "err");
+        }
       });
 
       qs("coursesBtn").addEventListener("click", async function () {
@@ -572,12 +598,34 @@
 
       qs("courseworkBtn").addEventListener("click", async function () {
         try {
-          setStatus("Fetching coursework...", "");
-          const data = await getCoursework();
+          setStatus("Fetching unsynced coursework...", "");
+          const data = await getCoursework("notCreated");
           setOutput(data);
-          setStatus("Coursework fetched.", "ok");
+          setStatus("Unsynced coursework fetched.", "ok");
         } catch (err) {
           setStatus(err.message || "Failed to fetch coursework", "err");
+        }
+      });
+
+      qs("createdCourseworkBtn").addEventListener("click", async function () {
+        try {
+          setStatus("Fetching created coursework...", "");
+          const data = await getCoursework("created");
+          setOutput(data);
+          setStatus("Created coursework fetched.", "ok");
+        } catch (err) {
+          setStatus(err.message || "Failed to fetch created coursework", "err");
+        }
+      });
+
+      qs("dashboardBtn").addEventListener("click", async function () {
+        try {
+          setStatus("Fetching dashboard...", "");
+          const data = await getDashboard();
+          setOutput(data);
+          setStatus("Dashboard fetched.", "ok");
+        } catch (err) {
+          setStatus(err.message || "Failed to fetch dashboard", "err");
         }
       });
 
@@ -594,12 +642,27 @@
 
       qs("submitBtn").addEventListener("click", async function () {
         try {
-          setStatus("Running submissions grading flow... this may take some time.", "");
+          setStatus("Queueing submissions grading job...", "");
           const data = await runSubmissions();
+          if (data && data.jobId) {
+            state.lastJobId = String(data.jobId);
+            localStorage.setItem("test_last_job_id", state.lastJobId);
+          }
           setOutput(data);
-          setStatus("Submissions flow completed.", "ok");
+          setStatus("Grading job queued (jobId: " + (data.jobId || "unknown") + ").", "ok");
         } catch (err) {
           setStatus(err.message || "Failed to process submissions", "err");
+        }
+      });
+
+      qs("jobStatusBtn").addEventListener("click", async function () {
+        try {
+          setStatus("Checking grading job status...", "");
+          const data = await checkJobStatus();
+          setOutput(data);
+          setStatus("Job state: " + (data.state || "unknown"), "ok");
+        } catch (err) {
+          setStatus(err.message || "Failed to check job status", "err");
         }
       });
 

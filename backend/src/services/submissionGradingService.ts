@@ -265,11 +265,44 @@ export async function processSubmissionGrading(
         newlyGradedAttachments += 1;
       } catch (error) {
         failed += 1;
+        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+        try {
+          if (existing) {
+            await resultModel.updateOne(
+              { _id: existing._id, status: { $ne: 'completed' } },
+              {
+                $set: {
+                  googleId: user.googleId,
+                  driveFileId,
+                  feedback: `Grading failed: ${errorMessage}`,
+                  status: 'failed',
+                },
+              }
+            );
+          } else {
+            await resultModel.create({
+              googleId: user.googleId,
+              driveFileId,
+              studentId: submissionStudentId,
+              courseWorkId,
+              grade: 'F',
+              remark: 'Very Poor',
+              score: 0,
+              feedback: `Grading failed: ${errorMessage}`,
+              studentName: 'Unknown',
+              studentEmail: 'Unknown',
+              status: 'failed',
+            });
+          }
+        } catch (persistError) {
+          console.error('Failed to persist failed grading status:', persistError);
+        }
+
         if (onDebug) {
           await onDebug('Attachment grading failed.', {
             submissionId: submission?.id || null,
             driveFileId,
-            error: error instanceof Error ? error.message : 'Unknown error',
+            error: errorMessage,
           });
         }
       } finally {

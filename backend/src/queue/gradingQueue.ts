@@ -24,6 +24,8 @@ export type GradingJobPayload = {
   referenceFileUrl?: string;
   billing?: {
     freeCopiesAtStart: number;
+    paidCopiesAtStart?: number;
+    chargedWalletInr?: number;
     costPerCopyInr: number;
   };
   debug?: {
